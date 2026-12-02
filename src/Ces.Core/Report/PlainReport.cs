@@ -58,6 +58,8 @@ public static class PlainReport
             list.Add(new PlainSection("How close the picture is to the reference", Closeness(metrics)));
         if (subtitles is { Count: > 0 })
             list.Add(new PlainSection("Subtitles", Subtitles(items, subtitles)));
+        if (AnalyseSection.Plain(items) is { Count: > 0 } analysed)
+            list.Add(new PlainSection("Playback check (Analyse)", analysed));
         var (check, notes) = Issues(items, subtitles);
         list.Add(new PlainSection("Worth checking", check.Count > 0 ? check : ["Nothing that looks like a problem was found."]));
         if (notes.Count > 0)

@@ -73,6 +73,7 @@ internal static class Help
                     summary.txt (the comparison in plain words) and report.txt (all details as text)
                       --out DIR | FILE.zip | FILE.tar.gz   (an archive holds the whole report; default ./ces-report)
                       --title TEXT  -n N  --no-video  --no-audio  --no-sync
+                      --analyse     also check each source for playback glitches (whole title; --gpu faster)
                       Blu-ray sources get a BDInfo section (quick read; --bdinfo-scan full scan, --no-bdinfo none)
 
           show-report <report.zip|.tar.gz> [--full|--notes]

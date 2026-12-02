@@ -165,6 +165,8 @@ public sealed partial class MainWindow
                     ApplyTimeMap(ss, item);
                     ApplyPairResults(ss, item);
                     item.Video = ss.Video;
+                    item.AnalyseSelected = ss.Analyse;
+                    item.Analysis = ss.Analysis;
                     await RestoreAudioAsync(ss, item, ct);
                     _items.Add(item);
                     map[i] = item;
@@ -222,6 +224,8 @@ public sealed partial class MainWindow
             TemporalFindings = it.Temporal?.Findings ?? [],
             FrameEvents = it.Temporal?.Events ?? [],
             Ivtc = it.Ivtc,
+            Analyse = it.AnalyseSelected,
+            Analysis = it.Analysis?.ForReport(),
         };
         foreach (var a in it.Audio)
         {

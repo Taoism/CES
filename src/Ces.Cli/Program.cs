@@ -372,6 +372,17 @@ try
                         it.Audio.Add(await new AudioAnalyzer(tools, temp).AnalyzeAsync(it.Title, track, it.Offset, AudioOptions(cli), progress, cts.Token));
                 }
             }
+            if (cli.Has("analyse") || cli.Has("analyze"))
+            {
+                foreach (var it in items.Where(i => !i.Title.IsStill))
+                {
+                    await Console.Error.WriteLineAsync($"Analyse: {it.Name}");
+                    var rep = await new GlitchScanner(tools, temp).ScanAsync(it.Title, new GlitchScanOptions { Gpu = cli.Has("gpu") }, progress, cts.Token);
+                    it.AnalyseSelected = true;
+                    it.Analysis = rep.ForReport();
+                    await Console.Error.WriteLineAsync($"  {rep.Verdict}");
+                }
+            }
             var metrics = new List<(CompareItem, CompareItem, MetricResult)>();
             if (cli.Has("metrics") && items.Count > 1)
             {

@@ -52,6 +52,8 @@ public sealed partial class MainWindow
                 HasGradeResult = it.Grade != null,
                 HasMetricsResult = _metrics.Any(m => m.Distorted == it),
                 HasSubtitleResult = _subReports.Any(r => r.Item == it),
+                AnalyseSelected = it.AnalyseSelected,
+                HasAnalyseResult = it.Analysis is { Whole: true },
             });
         }
         return list;
@@ -77,6 +79,7 @@ public sealed partial class MainWindow
             Xpsnr = _qXpsnr.IsChecked == true,
             GradePoints = (int)(_gradePoints.Value ?? 12),
             GradeFrames = _gradeFrames.IsChecked == true,
+            AnalyseGpu = _settings.AnalyseGpu,
         };
     }
 
@@ -219,6 +222,9 @@ public sealed partial class MainWindow
                 break;
             case CompareStep.Subtitles:
                 await CompareSubtitleTimingAsync();
+                break;
+            case CompareStep.Analyse:
+                await AnalyseCompareSourcesAsync(rerun: step.AlreadyDone);
                 break;
         }
     }

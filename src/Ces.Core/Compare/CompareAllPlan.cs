@@ -12,6 +12,7 @@ public enum CompareStep
     Metrics,
     Remaster,
     Subtitles,
+    Analyse,
 }
 
 /// <summary>What the estimate needs to know about one source (source 0 is the reference).</summary>
@@ -34,6 +35,10 @@ public sealed class PlanSource
     public bool HasGradeResult { get; init; }
     public bool HasMetricsResult { get; init; }
     public bool HasSubtitleResult { get; init; }
+
+    /// <summary>Picked for Analyse on its source card, and whether it has a result already.</summary>
+    public bool AnalyseSelected { get; init; }
+    public bool HasAnalyseResult { get; init; }
 
     /// <summary>Pixels relative to 1080p (at least 0.25), the main cost factor of decoding.</summary>
     public double PixelScale => HasVideo && Width > 0 && Height > 0 ? Math.Max(0.25, Width * (double)Height / (1920 * 1080)) : 1;
@@ -64,6 +69,9 @@ public sealed class PlanOptions
     public bool Xpsnr { get; init; }
     public int GradePoints { get; init; } = 12;
     public bool GradeFrames { get; init; } = true;
+
+    /// <summary>Analyse decodes the video on the GPU (faster, decoder errors not seen).</summary>
+    public bool AnalyseGpu { get; init; }
 }
 
 /// <summary>One step of the plan with its rough cost.</summary>
@@ -85,6 +93,7 @@ public static class CompareAllPlanner
         CompareStep.Metrics => "Quality metrics",
         CompareStep.Remaster => "Remaster",
         CompareStep.Subtitles => "Subtitles",
+        CompareStep.Analyse => "Analyse (playback check)",
         _ => s.ToString(),
     };
 
@@ -99,6 +108,7 @@ public static class CompareAllPlanner
             PlanMetrics(src, o),
             PlanRemaster(src, o),
             PlanSubtitles(src),
+            PlanAnalyse(src, o),
         };
         return steps.Select(s => s with { Seconds = s.Seconds * Factor(factors, s.Step) }).ToList();
     }
@@ -253,6 +263,19 @@ public static class CompareAllPlanner
         // reading a subtitle track demuxes the whole file (~1 GB/s from a fast disk, slower from RAR / ISO / HDD)
         var sec = new[] { src[0] }.Concat(others).Sum(s => 0.5 + s.SizeBytes / 1e9);
         return new(CompareStep.Subtitles, name, $"{others.Count} pair{(others.Count == 1 ? "" : "s")} · timing", sec, true, done);
+    }
+
+    private static PlannedStep PlanAnalyse(IReadOnlyList<PlanSource> src, PlanOptions o)
+    {
+        var name = StepName(CompareStep.Analyse);
+        var picked = src.Where(s => s.AnalyseSelected && (s.HasVideo || s.AudioTracks > 0)).ToList();
+        if (picked.Count == 0)
+            return new(CompareStep.Analyse, name, "", 0, false, false, "no source picked (tick Analyse on a source)");
+        var done = picked.All(s => s.HasAnalyseResult);
+        // one read of the whole title: ~18x real time at 1080p in 2 parts, ~25x on the GPU in 3 parts
+        var speed = o.AnalyseGpu ? 25.0 : 18.0;
+        var sec = picked.Where(s => !s.HasAnalyseResult || done).Sum(s => 5 + s.Duration * (s.HasVideo ? s.PixelScale : 0.1) / speed);
+        return new(CompareStep.Analyse, name, $"{picked.Count} source{(picked.Count == 1 ? "" : "s")} · whole title{(o.AnalyseGpu ? " · GPU" : "")}", sec, true, done);
     }
 
     private static string Format(double seconds) =>

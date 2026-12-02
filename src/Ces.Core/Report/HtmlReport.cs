@@ -156,6 +156,9 @@ public static class HtmlReport
             sb.Append("</section>");
         }
 
+        // Analyse: the sources picked for it, each checked on its own for playback glitches
+        sb.Append(AnalyseSection.Html(items));
+
         // screenshots
         if (shots.Count > 0)
         {

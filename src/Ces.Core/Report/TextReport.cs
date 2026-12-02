@@ -65,6 +65,7 @@ public static class TextReport
         Part("Quality metrics", Quality(metrics, ranking ?? []));
         Part("Remaster", Remaster(items));
         Part("Subtitles", Subtitles(subtitles ?? [], items));
+        Part("Analyse", AnalyseSection.Text(items));
         Part("Discs", Discs(items));
         Part("Screenshots", Screenshots(items, shots));
         foreach (var b in bdinfo ?? [])

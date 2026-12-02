@@ -902,6 +902,7 @@ public sealed partial class MainWindow : Window
         top.Children.Add(remove);
         body.Children.Add(top);
         body.Children.Add(new TextBlock { Text = summary, Classes = { "muted" }, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(AnalysePick(index, item));
 
         if (item.Source.Titles.Count > 1)
         {
@@ -1040,6 +1041,7 @@ public sealed partial class MainWindow : Window
             item.Title = title;
             item.Video = null;
             item.Audio.Clear();
+            item.Analysis = null;
             SourcesChanged();
         });
         await RetakeSourceAsync(_items.IndexOf(item));

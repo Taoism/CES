@@ -67,6 +67,12 @@ public sealed class CompareItem
     /// <summary>Frame timing, dirt and stabilisation compared with the reference (null until measured).</summary>
     public TemporalReport? Temporal { get; set; }
 
+    /// <summary>Picked for Analyse in Compare: Compare all checks the whole title and the report shows the result.</summary>
+    public bool AnalyseSelected { get; set; }
+
+    /// <summary>The Analyse result for the report (whole title, or the stretch checked in Analyse mode); null until checked.</summary>
+    public GlitchReport? Analysis { get; set; }
+
     public string Name => Label.Length > 0 ? Label : Source.DisplayName;
 
     /// <summary>Where reference time <paramref name="t"/> is in this source, or null when that part was cut from it.</summary>

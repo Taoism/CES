@@ -28,8 +28,13 @@ Open:
       read as 2 parts at once (1 s overlap, cut + joined: FrameData/AudioWindows/PictureSamples/PacketData append),
       picture samples every 2 s; GPU (fast) / --gpu = -hwaccel (d3d11va/auto) + 3 parts. GPU decoders report no decode
       errors (tested: 108 vs 0 on a damaged stream) — said in the report and tooltip.
-- [ ] Analyse: add the check to the HTML report / Compare all?; calibrate on a release with real damage (bad rip,
-      broken RAR) to confirm the damage levels
+- [x] Analyse in the report (2026-12-02, user: "add analyse to the html report, if it is selected to analyze the item"):
+      Analyse tick on each Compare source card (CompareItem.AnalyseSelected; cached whole-title result picked up on
+      ticking; saved in .cesc with the result minus chart data, GlitchReport.ForReport); Compare all step "Analyse
+      (playback check)" for ticked sources; Report/AnalyseSection.cs: HTML section (cards per source, tools, red/amber),
+      report.txt ANALYSE part, plain-summary "Playback check (Analyse)" line; Analyse-mode checks of a compared source
+      tick it and share the result; `ces report --analyse [--gpu]`.
+- [ ] Analyse: calibrate on a release with real damage (bad rip, broken RAR) to confirm the damage levels
 - [x] Report export as one archive (2026-11-21): File › Export writes a .zip or .tar.gz with index.html + images,
   summary.txt (the comparison in plain words: what was compared, short answer, differences, closeness in words,
   findings explained, glossary of the words used; also on top of the HTML) and report.txt (every tab as text).

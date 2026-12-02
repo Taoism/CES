@@ -326,6 +326,7 @@ public sealed partial class MainWindow
             {
                 _glWhole = rep;
             }
+            ShareWithCompare(it, rep);
             AppendLog($"{it.Name}: {rep.Verdict}{(rep.FromCache ? " (from cache)" : $" ({rep.Seconds:0} s)")}");
             SetStatus($"{it.Name}: {rep.Verdict}.");
         });

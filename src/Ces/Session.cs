@@ -83,6 +83,10 @@ public sealed class SessionSource
 
     /// <summary>Spectrogram PNGs (base64) by audio track index: the originals live in a temp folder.</summary>
     public Dictionary<int, string> Spectrograms { get; set; } = [];
+
+    /// <summary>Picked for Analyse, and its result (findings and events, no chart data).</summary>
+    public bool Analyse { get; set; }
+    public Ces.Analysis.GlitchReport? Analysis { get; set; }
 }
 
 public sealed class SessionRow

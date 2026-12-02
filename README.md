@@ -205,6 +205,14 @@ the picture still is). Leave it off when you need to be sure.
 
 Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--tool dupes,audio,…] [--gpu] [--all]`.
 
+**Analyse in a comparison report.** Each Compare source card has an **Analyse** tick. Ticked sources get a whole-title
+check as the last step of Compare all (a check made before, here or in Analyse mode, is used straight away, and the tick
+shows its verdict), and the exported report gains an **Analyse** section: per source the verdict and every tool's
+findings, places that look like damage in red and ones worth a look in amber (harmless events left out). The plain
+summary gets a "Playback check" line per source and report.txt the full Analyse text. Checking a source in Analyse mode
+that is also being compared ticks it there too. The tick and the result are saved in comparisons (.cesc).
+Command line: `ces report <source…> --analyse [--gpu]`.
+
 ## More screenshots
 
 | | |
@@ -233,7 +241,7 @@ ces grade  <reference> <other…> [-n 8 | --at T,…] [--windows 5] [--no-tempor
                                                           (remaster: framing, grade, grade over time, frame checks)
 ces subs   <reference> <other…> [--subs eng]           (subtitle timing)
 ces rank   <reference> <release… | folder> [--windows 5] [--length 20] [--edits]
-ces report <source…> [--metrics] [--out DIR | report.zip | report.tar.gz] [--bdinfo-scan | --no-bdinfo]
+ces report <source…> [--metrics] [--analyse [--gpu]] [--out DIR | report.zip | report.tar.gz] [--bdinfo-scan | --no-bdinfo]
 ces show-report <report.zip | report.tar.gz> [--full | --notes]  (the plain-words summary, all details, or the release notes, from the archive)
 ces bdinfo <Blu-ray folder | ISO | RAR set> [-p 00800] [-a] [-q] [-l] [-o FILE]   (BDInfo report; no ffmpeg needed)
 ```

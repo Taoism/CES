@@ -33,6 +33,40 @@ public class ReportExportTests
     }
 
     [Fact]
+    public void AnalyseResultsAppearOnlyForSourcesPickedForAnalyse()
+    {
+        var a = Item("Remux", 1920, 1080, "truehd", 8);
+        var b = Item("Encode", 1920, 1080, "ac3", 6);
+        var rep = new GlitchReport { Whole = true, End = 6000, Frames = 143_856 };
+        rep.Events.Add(new GlitchEvent { Time = 3723, Tool = AnalyseTools.Dupes, Stream = "video", Kind = "Missing frames", Level = 2, Text = "the timestamps jump by 125 ms" });
+        rep.Events.Add(new GlitchEvent { Time = 100, Tool = AnalyseTools.Picture, Stream = "video", Kind = "Strobe light", Level = 0, Text = "harmless" });
+        rep.Findings.Add(new ToolFinding { Tool = AnalyseTools.Picture, Area = "Levels", Level = 0, Text = "black and white levels look right" });
+        b.Analysis = rep;
+        b.AnalyseSelected = false;
+        Assert.Equal("", AnalyseSection.Html([a, b]));
+        Assert.DoesNotContain("ANALYSE", TextReport.Full("t", [a, b], [], []));
+
+        b.AnalyseSelected = true;
+        var html = AnalyseSection.Html([a, b]);
+        Assert.Contains("<h2>Analyse</h2>", html);
+        Assert.Contains("Encode", html);
+        Assert.DoesNotContain("Remux", html);
+        Assert.Contains("1 place that looks like damage", html);
+        Assert.Contains("1:02:03", html);
+        Assert.Contains("Missing frames", html);
+        Assert.DoesNotContain("Strobe light", html); // harmless events are left out
+        Assert.Contains("ANALYSE", TextReport.Full("t", [a, b], [], []));
+        var plain = PlainReport.Build([a, b], []).Single(s => s.Heading == "Playback check (Analyse)").Lines.Single();
+        Assert.StartsWith("Source 2 (Encode): 1 place that looks like damage — first at 1:02:03 (missing frames)", plain);
+
+        // a saved / exported copy keeps findings and events but not the chart data
+        rep.ChangePerSecond.AddRange([1f, 2f]);
+        var copy = rep.ForReport();
+        Assert.Empty(copy.ChangePerSecond);
+        Assert.Equal(2, copy.Events.Count);
+    }
+
+    [Fact]
     public void PlainSummaryNamesTheDifferencesInEverydayWords()
     {
         var uhd = Item("UHD", 3840, 2160, "truehd", 8, "smpte2084");

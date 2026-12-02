@@ -57,6 +57,24 @@ public sealed class GlitchReport
     public double Seconds { get; set; }
     public bool FromCache { get; set; }
 
+    /// <summary>A copy for reports and saved comparisons: findings, events and tables, without the chart data.</summary>
+    public GlitchReport ForReport() => new()
+    {
+        Start = Start,
+        End = End,
+        Whole = Whole,
+        Gpu = Gpu,
+        Fps = Fps,
+        Frames = Frames,
+        Streams = [.. Streams],
+        Events = [.. Events],
+        Findings = [.. Findings],
+        Tables = [.. Tables],
+        PictureSamples = PictureSamples,
+        Seconds = Seconds,
+        FromCache = FromCache,
+    };
+
     public int Suspicious => Events.Count(e => e.Level >= 2) + Findings.Count(f => f.Level >= 2 && f.Tool != AnalyseTools.Overview);
     public int Notable => Events.Count(e => e.Level == 1) + Findings.Count(f => f.Level == 1 && f.Tool != AnalyseTools.Overview);
 
@@ -84,6 +102,26 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
 {
     private const string CacheKind = "glitch";
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    /// <summary>
+    /// A whole-title result of <paramref name="title"/> (all audio tracks) already in the results cache, read without
+    /// running anything: the full check first, else the GPU one. Null when there is none.
+    /// </summary>
+    public static GlitchReport? Cached(MediaTitle title)
+    {
+        if (title.Info is not { } info)
+            return null;
+        var tracks = Enumerable.Range(0, info.Audio.Count()).ToList();
+        foreach (var gpu in new[] { false, true })
+        {
+            if (CacheKey(title, tracks, gpu) is { } key && ResultsCache.Shared.Get(CacheKind, key, GlitchJson.Default.GlitchReport) is { } hit)
+            {
+                hit.FromCache = true;
+                return hit;
+            }
+        }
+        return null;
+    }
 
     public async Task<GlitchReport> ScanAsync(MediaTitle title, GlitchScanOptions opt, IProgress<string>? progress, CancellationToken ct)
     {

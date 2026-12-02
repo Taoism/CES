@@ -4,8 +4,10 @@ namespace Ces.Tests;
 
 public class CompareAllPlanTests
 {
-    private static PlanSource Film(int w = 1920, int h = 1080, double dur = 6000, bool synced = false) => new()
+    private static PlanSource Film(int w = 1920, int h = 1080, double dur = 6000, bool synced = false, bool analyse = true, bool analysed = false) => new()
     {
+        AnalyseSelected = analyse,
+        HasAnalyseResult = analysed,
         Duration = dur,
         Width = w,
         Height = h,
@@ -25,6 +27,26 @@ public class CompareAllPlanTests
         Assert.All(plan, p => Assert.True(p.Applicable, p.Step.ToString()));
         Assert.All(plan, p => Assert.True(p.Seconds > 0, p.Step.ToString()));
         Assert.All(plan, p => Assert.False(p.AlreadyDone));
+    }
+
+    [Fact]
+    public void AnalyseRunsOnlyForPickedSources()
+    {
+        var none = CompareAllPlanner.Plan([Film(analyse: false), Film(analyse: false)], new PlanOptions()).Single(p => p.Step == CompareStep.Analyse);
+        Assert.False(none.Applicable);
+        Assert.Contains("tick Analyse", none.WhyNot);
+
+        var one = CompareAllPlanner.Plan([Film(analyse: false), Film()], new PlanOptions()).Single(p => p.Step == CompareStep.Analyse);
+        Assert.True(one.Applicable);
+        Assert.False(one.AlreadyDone);
+        Assert.StartsWith("1 source", one.Detail);
+        // a 100-min 1080p film: a few minutes, faster on the GPU
+        Assert.InRange(one.Seconds, 120, 900);
+        var gpu = CompareAllPlanner.Plan([Film(analyse: false), Film()], new PlanOptions { AnalyseGpu = true }).Single(p => p.Step == CompareStep.Analyse);
+        Assert.True(gpu.Seconds < one.Seconds);
+
+        var done = CompareAllPlanner.Plan([Film(analysed: true), Film(analysed: true)], new PlanOptions()).Single(p => p.Step == CompareStep.Analyse);
+        Assert.True(done.AlreadyDone);
     }
 
     [Fact]
