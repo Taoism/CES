@@ -1,6 +1,6 @@
 # CES TODO
 
-CES = Compare + Spot + Analyse modes, v0.3.8 (2026-11-21).
+CES = Compare + Spot + Analyse modes, v0.4.0 (2026-12-02).
 
 Done: whole-title sync, PAL speed, edits, sessions, ranking, difference/flicker, detailed shots (2026-11-15);
 artefacts (grain/banding/halos/chroma), audio remaster/upmix checks, HDR10+/DV metadata, subtitles (burn-in, timing),
