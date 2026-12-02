@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -16,14 +17,15 @@ using Ces.Model;
 using Ces.Probe;
 using Ces.SpotUi;
 using LineChart = Ces.Controls.LineChart;
+using Path = System.IO.Path;
 
 namespace Ces;
 
 /// <summary>
-/// Analyse mode: a playback check of one source — the whole title, or the seconds around a reported time — for
-/// decode errors, missing / repeated / odd / damaged frames, green blocks, black flashes, audio dropouts and clicks;
-/// explained events (strobe light, flashes, edited stills, percussion) are told apart from damage. Around a time it
-/// also shows every frame as a filmstrip. Its source is its own, separate from the Compare sources.
+/// Analyse mode: one source checked for trouble — the whole title, or the seconds around a reported time. One read of
+/// the title feeds every tool (a tab each): Overview, Duped frames, Bad picture, Bad video, Bad audio, Black &amp;
+/// silence, Interlacing, Bitrate. Around a time it also shows every frame as a filmstrip. Its source is its own,
+/// separate from the Compare sources.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -35,17 +37,24 @@ public sealed partial class MainWindow
     private readonly TextBox _glAt = new() { PlaceholderText = "e.g. 1:46:09", Width = 120 };
     private readonly NumericUpDown _glSpan = new() { Minimum = 1, Maximum = 300, Value = 10, FormatString = "0", Width = 110 };
     private readonly CheckBox _glHarmless = new() { Content = "Show harmless", IsChecked = true };
-    private readonly StackPanel _glContent = new() { Spacing = 12 };
-    private readonly LineChart _glFrameChart = new() { Title = "Every frame: brightness (1) and change from the frame before (2) — click to look at a moment", Height = 220 };
-    private readonly LineChart _glOverview = new() { Title = "Whole title: largest picture change in each second — click to check that moment", Height = 200 };
-    private readonly Image _glPreview = new() { Stretch = Stretch.Uniform, MaxHeight = 560, HorizontalAlignment = HorizontalAlignment.Left };
-    private readonly TextBlock _glPreviewCaption = new() { FontSize = 12, Classes = { "muted" } };
+    private readonly TabControl _anTabs = new() { Margin = new Thickness(0, 6, 0, 0) };
+    private readonly Dictionary<string, StackPanel> _anPages = [];
+    private readonly Dictionary<string, Ellipse> _anDots = [];
 
     private CompareItem? _anItem;
     private GlitchReport? _glWhole;
     private GlitchReport? _glNear;
     private double _glNearTime;
     private List<StripFrame> _glStrip = [];
+
+    /// <summary>Small copies of the filmstrip frames, shared by every tab that shows the strip.</summary>
+    private readonly Dictionary<string, Bitmap> _stripThumbs = [];
+
+    /// <summary>Full-size frames on screen in the strips' previews (disposed when the pages are rebuilt).</summary>
+    private readonly List<Bitmap> _stripPreviews = [];
+
+    /// <summary>Per tab: shows a strip frame in that tab's preview.</summary>
+    private readonly Dictionary<string, Action<StripFrame>> _stripShow = [];
 
     private Grid BuildAnalyseView()
     {
@@ -85,16 +94,16 @@ public sealed partial class MainWindow
         split.Children.Add(cardBox);
         left.Children.Add(split);
 
-        // ---- right: the check ----
+        // ---- right: what to check, then one tab per tool ----
         Avalonia.Automation.AutomationProperties.SetName(_glAudio, "Audio tracks to check");
         Avalonia.Automation.AutomationProperties.SetName(_glAt, "Check around time");
         Avalonia.Automation.AutomationProperties.SetName(_glSpan, "Seconds each side");
         ToolTip.SetTip(_glAt, "A time in this source (its own playing time), like 1:46:09 or 6369.5");
         ToolTip.SetTip(_glSpan, "Seconds checked before and after the time");
-        ToolTip.SetTip(_glHarmless, "Also list what is explained and not damage: strobe light, flashes, edited stills, percussion clicks in every audio track");
+        ToolTip.SetTip(_glHarmless, "Also list what is explained and not damage: strobe light, flashes, edited stills, percussion clicks in every audio track, fades");
         var whole = new Button { Content = "Check whole title", Classes = { "accent" } };
         whole.Click += async (_, _) => await RunGlitchScanAsync(null);
-        ToolTip.SetTip(whole, "Reads the title once from start to end (every frame and every picked audio track)");
+        ToolTip.SetTip(whole, "Reads the title once from start to end and runs every tool on it (every frame, sampled full-size frames, every picked audio track)");
         var near = new Button { Content = "Check" };
         near.Click += async (_, _) => await CheckTypedTimeAsync();
         _glAt.KeyDown += async (_, e) =>
@@ -110,20 +119,22 @@ public sealed partial class MainWindow
             Muted("Around", 13), _glAt, Muted("±", 13), _glSpan, Muted("s", 13), near, _glHarmless]);
         foreach (var c in bar.Children.OfType<Control>())
             c.VerticalAlignment = VerticalAlignment.Center;
-        _glFrameChart.XFormat = v => Format.Time(v);
-        _glFrameChart.YFormat = v => v.ToString("0", CultureInfo.InvariantCulture);
-        _glFrameChart.XPicked += async (_, t) => await PickGlitchTimeAsync(t);
-        _glOverview.XFormat = v => Format.Time(v, false);
-        _glOverview.YFormat = v => v.ToString("0", CultureInfo.InvariantCulture);
-        _glOverview.XPicked += async (_, t) =>
+
+        foreach (var (id, name, _) in AnalyseTools.All)
         {
-            _glAt.Text = Format.Time(t, false);
-            await RunGlitchScanAsync(t);
-        };
+            var dot = new Ellipse { Width = 8, Height = 8, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
+            _anDots[id] = dot;
+            var page = new StackPanel { Spacing = 12, Margin = new Thickness(0, 8, 8, 8) };
+            _anPages[id] = page;
+            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { dot, new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center } } };
+            var tab = new TabItem { Header = header, Content = new ScrollViewer { Content = page }, Tag = id };
+            Avalonia.Automation.AutomationProperties.SetName(tab, name);
+            _anTabs.Items.Add(tab);
+        }
         var right = new DockPanel { Margin = new Thickness(4, 10, 10, 6) };
         DockPanel.SetDock(bar, Dock.Top);
         right.Children.Add(bar);
-        right.Children.Add(new ScrollViewer { Content = _glContent, Margin = new Thickness(0, 8, 0, 0) });
+        right.Children.Add(_anTabs);
 
         var body = new Grid { ColumnDefinitions = new ColumnDefinitions($"{Math.Clamp(_settings.SidebarWidth, 200, 800).ToString(CultureInfo.InvariantCulture)},5,*") };
         body.Children.Add(left);
@@ -145,6 +156,15 @@ public sealed partial class MainWindow
         _anTreeRevealed = true;
         if (Directory.Exists(_settings.LastFolder))
             _anTree.Reveal(_settings.LastFolder, expand: true);
+    }
+
+    private void ShowTool(string tool)
+    {
+        foreach (var t in _anTabs.Items.OfType<TabItem>())
+        {
+            if ((string?)t.Tag == tool)
+                _anTabs.SelectedItem = t;
+        }
     }
 
     private async Task AnalyseOpenFileAsync()
@@ -194,7 +214,7 @@ public sealed partial class MainWindow
                 _anItem = item;
                 _glWhole = null;
                 _glNear = null;
-                _glStrip = [];
+                SetStrip([]);
                 _settings.LastFolder = Path.GetDirectoryName(src.Path.TrimEnd('\\', '/')) ?? _settings.LastFolder;
                 AppendLog($"Analyse: opened {src.DisplayName}: {item.Title}");
                 if (old != null)
@@ -295,7 +315,7 @@ public sealed partial class MainWindow
                 var strip = it.Title.Info?.Video != null ? await scanner.FilmstripAsync(it.Title, t - 1, t + 1, 960, ct) : [];
                 _glNear = rep;
                 _glNearTime = t;
-                _glStrip = strip;
+                SetStrip(strip);
             }
             else
             {
@@ -307,109 +327,271 @@ public sealed partial class MainWindow
         RefreshGlitchResults();
     }
 
-    /// <summary>A click on the frame chart: inside the filmstrip shows that frame, elsewhere checks there.</summary>
-    private async Task PickGlitchTimeAsync(double t)
+    private void SetStrip(List<StripFrame> strip)
     {
-        if (_glStrip.Count > 0 && t >= _glStrip[0].Time - 0.05 && t <= _glStrip[^1].Time + 0.05)
+        foreach (var b in _stripThumbs.Values)
+            b.Dispose();
+        _stripThumbs.Clear();
+        _glStrip = strip;
+        foreach (var f in strip)
         {
-            ShowStripFrame(_glStrip.MinBy(f => Math.Abs(f.Time - t))!);
+            try
+            {
+                using var s = File.OpenRead(f.Png);
+                _stripThumbs[f.Png] = Bitmap.DecodeToWidth(s, 150);
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException)
+            {
+                // a frame that cannot be read is left out
+            }
+        }
+    }
+
+    /// <summary>A click on a chart: inside the filmstrip shows that frame in the tab's preview, elsewhere checks there.</summary>
+    private async Task PickGlitchTimeAsync(string tool, double t, bool near)
+    {
+        if (near && _glStrip.Count > 0 && t >= _glStrip[0].Time - 0.05 && t <= _glStrip[^1].Time + 0.05 && _stripShow.TryGetValue(tool, out var show))
+        {
+            show(_glStrip.MinBy(f => Math.Abs(f.Time - t))!);
             return;
         }
         _glAt.Text = Format.Time(t, false);
         await RunGlitchScanAsync(t);
     }
 
+    // ================= the tool pages =================
+
     private void RefreshGlitchResults()
     {
-        _glContent.Children.Clear();
-        if (_anItem is not { } it)
+        foreach (var b in _stripPreviews)
+            b.Dispose();
+        _stripPreviews.Clear();
+        _stripShow.Clear();
+        foreach (var (id, _, about) in AnalyseTools.All)
         {
-            _glContent.Children.Add(Muted(
-                "Analyse checks one release for what makes playback glitch: damaged or missing frames, frozen pictures, green blocks, " +
-                "decoder errors, audio dropouts and clicks — and tells harmless look-alikes (strobe light, flashes, edited stills, percussion) apart from damage.\n\n" +
-                "Open a source on the left, then “Check whole title” (a few minutes for a film), or type the time someone reported " +
-                "(for example 1:46:09) next to “Around” to check only those seconds and see every frame there.", 13));
-            return;
-        }
-        if (_glNear != null)
-        {
-            _glContent.Children.Add(GlitchCard($"Around {Format.Time(_glNearTime)} ({Format.Time(_glNear.Start, false)}–{Format.Time(_glNear.End, false)})", _glNear));
-            if (_glNear.FramePoints.Count > 0)
+            var page = _anPages[id];
+            page.Children.Clear();
+            var worst = new[] { _glNear, _glWhole }.OfType<GlitchReport>().Select(r => id == AnalyseTools.Overview ? r.Findings.FirstOrDefault(f => f.Tool == id)?.Level ?? -1 : r.WorstOf(id)).DefaultIfEmpty(-1).Max();
+            var dot = _anDots[id];
+            dot.IsVisible = worst >= 1;
+            if (worst >= 1)
+                dot.Bind(Shape.FillProperty, dot.GetResourceObservable(LevelBrush(worst)));
+            if (id != AnalyseTools.Overview)
+                page.Children.Add(Muted(about, 13));
+            if (_anItem is not { } it)
             {
-                _glFrameChart.SetSeries([
-                    new ChartSeries("1", Palette[0], _glNear.FramePoints.Select(p => p[0]).ToArray(), _glNear.FramePoints.Select(p => p[1]).ToArray()),
-                    new ChartSeries("2", Palette[1], _glNear.FramePoints.Select(p => p[0]).ToArray(), _glNear.FramePoints.Select(p => p[2]).ToArray()),
-                ]);
-                _glContent.Children.Add(_glFrameChart);
+                if (id == AnalyseTools.Overview)
+                {
+                    page.Children.Add(Muted(
+                        "Analyse checks one release for trouble. One read of the title feeds every tool — duped frames, bad picture, bad video, bad audio, " +
+                        "black & silence, interlacing, bitrate — and tells harmless look-alikes (strobe light, flashes, edited stills, percussion, fades) apart from damage.\n\n" +
+                        "Open a source on the left, then “Check whole title” (a few minutes for a film), or type the time someone reported " +
+                        "(for example 1:46:09) next to “Around” to check only those seconds and see every frame there.", 13));
+                }
+                continue;
             }
-            if (_glStrip.Count > 0)
-                _glContent.Children.Add(Filmstrip(_glNear));
-        }
-        if (_glWhole != null)
-        {
-            _glContent.Children.Add(GlitchCard("Whole title", _glWhole));
-            if (_glWhole.ChangePerSecond.Count > 0)
+            if (_glNear == null && _glWhole == null)
             {
-                _glOverview.SetSeries([new ChartSeries("1", Palette[0],
-                    _glWhole.ChangePerSecond.Select((_, i) => _glWhole.Start + i + 0.5).ToArray(), _glWhole.ChangePerSecond.Select(v => (double)v).ToArray())]);
-                _glContent.Children.Add(_glOverview);
+                page.Children.Add(Muted(id == AnalyseTools.Overview
+                    ? $"{it.Name} is open. “Check whole title” reads it once from start to end and runs every tool. " +
+                      "“Around” checks only the seconds around a time — type the time someone reported, e.g. 1:46:09 — and shows every frame there. " +
+                      "Times are this source's own playing time."
+                    : "Not checked yet: “Check whole title”, or a time next to “Around”.", 13));
+                continue;
             }
-        }
-        if (_glContent.Children.Count == 0)
-        {
-            _glContent.Children.Add(Muted(
-                $"{it.Name} is open. “Check whole title” reads every frame and the picked audio tracks once, from start to end. " +
-                "“Around” checks only the seconds around a time — type the time someone reported, e.g. 1:46:09 — and shows every frame there. " +
-                "Times are this source's own playing time.", 13));
+            if (_glNear != null)
+                AddReport(page, id, _glNear, $"Around {Format.Time(_glNearTime)} ({Format.Time(_glNear.Start, false)}–{Format.Time(_glNear.End, false)})", near: true);
+            if (_glWhole != null)
+                AddReport(page, id, _glWhole, "Whole title", near: false);
         }
     }
 
-    private Border GlitchCard(string title, GlitchReport rep)
+    private void AddReport(StackPanel page, string tool, GlitchReport rep, string title, bool near)
+    {
+        page.Children.Add(tool == AnalyseTools.Overview ? OverviewCard(rep, title) : ToolCard(tool, rep, title));
+        if (tool == AnalyseTools.Overview)
+        {
+            if (near && rep.FramePoints.Count > 0)
+            {
+                var x = rep.FramePoints.Select(p => p[0]).ToList();
+                page.Children.Add(Chart(tool, near, "Every frame: brightness (1) and change from the frame before (2) — click to look at a moment",
+                [
+                    new AnalyseLine { Name = "1", X = x, Y = rep.FramePoints.Select(p => p[1]).ToList() },
+                    new AnalyseLine { Name = "2", X = x, Y = rep.FramePoints.Select(p => p[2]).ToList() },
+                ]));
+            }
+            if (!near && rep.ChangePerSecond.Count > 0)
+            {
+                page.Children.Add(Chart(tool, near, "Whole title: largest picture change in each second — click to check that moment",
+                [
+                    new AnalyseLine { Name = "1", X = rep.ChangePerSecond.Select((_, i) => rep.Start + i + 0.5).ToList(), Y = rep.ChangePerSecond.Select(v => (double)v).ToList() },
+                ]));
+            }
+        }
+        foreach (var c in rep.Charts.Where(c => c.Tool == tool))
+            page.Children.Add(Chart(tool, near, c.Title, c.Lines));
+        if (near && _glStrip.Count > 0 && tool is AnalyseTools.Overview or AnalyseTools.Dupes or AnalyseTools.Picture or AnalyseTools.Interlace)
+            page.Children.Add(Filmstrip(tool, rep));
+    }
+
+    private LineChart Chart(string tool, bool near, string title, List<AnalyseLine> lines)
+    {
+        var chart = new LineChart { Title = title, Height = 200 };
+        chart.XFormat = v => Format.Time(v, near);
+        chart.YFormat = v => v.ToString(Math.Abs(v) < 10 ? "0.#" : "0", CultureInfo.InvariantCulture);
+        chart.SetSeries(lines.Select((l, i) => new ChartSeries(l.Name, Palette[i % Palette.Length], l.X.ToArray(), l.Y.ToArray())));
+        chart.XPicked += async (_, t) => await PickGlitchTimeAsync(tool, t, near);
+        return chart;
+    }
+
+    /// <summary>The overall result and one line per tool (click to open its tab), then the worst places of all tools.</summary>
+    private Border OverviewCard(GlitchReport rep, string title)
     {
         var panel = new StackPanel { Spacing = 6 };
         panel.Children.Add(new TextBlock { Text = title, Classes = { "header" } });
-        panel.Children.Add(Muted("Checked: " + string.Join(" · ", rep.Streams) + (rep.FromCache ? " · from the results cache" : $" · {rep.Seconds:0} s")));
-        foreach (var f in rep.Findings.OrderByDescending(f => f.Level))
+        panel.Children.Add(Muted("Checked: " + string.Join(" · ", rep.Streams) + (rep.FromCache ? " · from the results cache" : $" · {rep.Seconds:0} s")
+            + (rep.PictureSamples > 0 ? $" · {rep.PictureSamples} frames at full size" : "")));
+        foreach (var f in rep.Findings.Where(f => f.Tool == AnalyseTools.Overview))
             panel.Children.Add(FindingLine(f.Level, f.Area, f.Text));
 
-        var shown = rep.Events.Where(e => _glHarmless.IsChecked == true || e.Level > 0).ToList();
+        var tools = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 12, RowSpacing = 3, Margin = new Thickness(0, 6, 0, 0) };
+        var r = 0;
+        foreach (var (id, name, _) in AnalyseTools.All.Skip(1))
+        {
+            tools.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var worst = rep.WorstOf(id);
+            var open = new Button { Content = name, Padding = new Thickness(8, 1), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+            var tool = id;
+            open.Click += (_, _) => ShowTool(tool);
+            AddCell(tools, open, r, 0);
+            var line = new TextBlock { Text = ToolSummary(rep, id), FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+            if (worst >= 1)
+                line.Bind(TextBlock.ForegroundProperty, line.GetResourceObservable(LevelBrush(worst)));
+            AddCell(tools, line, r, 1);
+            r++;
+        }
+        panel.Children.Add(tools);
+
+        var worstPlaces = rep.Events.Where(e => e.Level > 0).OrderByDescending(e => e.Level).ThenBy(e => e.Time).Take(25).OrderBy(e => e.Time).ToList();
+        if (worstPlaces.Count > 0)
+        {
+            panel.Children.Add(new TextBlock { Text = "Places to look at", FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 8, 0, 0) });
+            panel.Children.Add(EventsGrid(worstPlaces, showTool: true));
+            var more = rep.Events.Count(e => e.Level > 0) - worstPlaces.Count;
+            if (more > 0)
+                panel.Children.Add(Muted($"… and {more} more in the tools' tabs."));
+        }
+        return new Border { Classes = { "card" }, Child = panel };
+    }
+
+    /// <summary>"2 damage · 3 to look at · 5 harmless", or the tool's first finding when it found no events.</summary>
+    private static string ToolSummary(GlitchReport rep, string tool)
+    {
+        var events = rep.Events.Where(e => e.Tool == tool).ToList();
+        var findings = rep.Findings.Where(f => f.Tool == tool).ToList();
+        var damage = events.Count(e => e.Level >= 2) + findings.Count(f => f.Level >= 2);
+        var look = events.Count(e => e.Level == 1) + findings.Count(f => f.Level == 1);
+        var harmless = events.Count(e => e.Level == 0);
+        var parts = new List<string>();
+        if (damage > 0)
+            parts.Add($"{damage} damage");
+        if (look > 0)
+            parts.Add($"{look} to look at");
+        if (harmless > 0)
+            parts.Add($"{harmless} harmless");
+        if (parts.Count > 0)
+        {
+            var top = findings.Where(f => f.Level >= 1).OrderByDescending(f => f.Level).FirstOrDefault();
+            return string.Join(" · ", parts) + (top != null ? " — " + Short(top.Text) : "");
+        }
+        return findings.Count > 0 ? Short(findings[0].Text) : "nothing found";
+    }
+
+    private static string Short(string text)
+    {
+        var cut = text.IndexOfAny([':', ';']);
+        var s = cut is > 20 and < 120 ? text[..cut] : text;
+        return s.Length > 140 ? s[..137] + "…" : s;
+    }
+
+    /// <summary>A tool's findings, tables and events for one report.</summary>
+    private Border ToolCard(string tool, GlitchReport rep, string title)
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(new TextBlock { Text = title, Classes = { "header" } });
+        var findings = rep.Findings.Where(f => f.Tool == tool).OrderByDescending(f => f.Level).ToList();
+        foreach (var f in findings)
+            panel.Children.Add(FindingLine(f.Level, f.Area, f.Text));
+        foreach (var t in rep.Tables.Where(t => t.Tool == tool))
+            panel.Children.Add(TableGrid(t));
+        var events = rep.Events.Where(e => e.Tool == tool).ToList();
+        var shown = events.Where(e => _glHarmless.IsChecked == true || e.Level > 0).ToList();
         if (shown.Count > 0)
         {
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*"), ColumnSpacing = 12, RowSpacing = 4, Margin = new Thickness(0, 6, 0, 0) };
-            var r = 0;
-            foreach (var e in shown.Take(500))
-            {
-                grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var time = new Button
-                {
-                    Content = (e.Approximate ? "≈ " : "") + Format.Time(e.Time),
-                    Padding = new Thickness(6, 1),
-                    FontSize = 12,
-                    VerticalAlignment = VerticalAlignment.Top,
-                };
-                ToolTip.SetTip(time, "Check the seconds around this moment and show its frames");
-                var at = e.Time;
-                time.Click += async (_, _) =>
-                {
-                    _glAt.Text = Format.Time(at, false);
-                    await RunGlitchScanAsync(at);
-                };
-                AddCell(grid, time, r, 0);
-                AddCell(grid, new TextBlock { Text = e.Stream, FontSize = 12, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0) }, r, 1);
-                var kind = new TextBlock { Text = (e.Level == 2 ? "⚠ " : e.Level == 1 ? "• " : "") + e.Kind, FontSize = 12, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 3, 0, 0) };
-                kind.Bind(TextBlock.ForegroundProperty, kind.GetResourceObservable(LevelBrush(e.Level)));
-                AddCell(grid, kind, r, 2);
-                AddCell(grid, new SelectableTextBlock { Text = EventText(e), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) }, r, 3);
-                r++;
-            }
-            panel.Children.Add(grid);
+            panel.Children.Add(EventsGrid(shown.Take(500).ToList(), showTool: false));
             if (shown.Count > 500)
-                panel.Children.Add(Muted($"… and {shown.Count - 500} more (the first 500 are listed; Analyse › Copy results lists all)."));
+                panel.Children.Add(Muted($"… and {shown.Count - 500} more (Analyse › Copy results lists all)."));
         }
-        var hidden = rep.Events.Count - shown.Count;
+        var hidden = events.Count - shown.Count;
         if (hidden > 0)
             panel.Children.Add(Muted($"{hidden} harmless event{(hidden == 1 ? "" : "s")} hidden (tick “Show harmless”)."));
+        if (findings.Count == 0 && events.Count == 0)
+            panel.Children.Add(Muted(tool is AnalyseTools.Audio && rep.Streams.All(s => !s.StartsWith("audio", StringComparison.Ordinal)) ? "No audio track was checked." : "Nothing found."));
         return new Border { Classes = { "card" }, Child = panel };
+    }
+
+    private Grid EventsGrid(List<GlitchEvent> events, bool showTool)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(showTool ? "Auto,Auto,Auto,Auto,*" : "Auto,Auto,Auto,*"), ColumnSpacing = 12, RowSpacing = 4, Margin = new Thickness(0, 6, 0, 0) };
+        var r = 0;
+        foreach (var e in events)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var time = new Button
+            {
+                Content = (e.Approximate ? "≈ " : "") + Format.Time(e.Time),
+                Padding = new Thickness(6, 1),
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            ToolTip.SetTip(time, "Check the seconds around this moment and show its frames");
+            var at = e.Time;
+            time.Click += async (_, _) =>
+            {
+                _glAt.Text = Format.Time(at, false);
+                await RunGlitchScanAsync(at);
+            };
+            var c = 0;
+            AddCell(grid, time, r, c++);
+            if (showTool)
+                AddCell(grid, new TextBlock { Text = AnalyseTools.NameOf(e.Tool), FontSize = 12, Classes = { "muted" }, Margin = new Thickness(0, 3, 0, 0) }, r, c++);
+            AddCell(grid, new TextBlock { Text = e.Stream, FontSize = 12, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 3, 0, 0) }, r, c++);
+            var kind = new TextBlock { Text = (e.Level == 2 ? "⚠ " : e.Level == 1 ? "• " : "") + e.Kind, FontSize = 12, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 3, 0, 0) };
+            kind.Bind(TextBlock.ForegroundProperty, kind.GetResourceObservable(LevelBrush(e.Level)));
+            AddCell(grid, kind, r, c++);
+            AddCell(grid, new SelectableTextBlock { Text = EventText(e), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) }, r, c);
+            r++;
+        }
+        return grid;
+    }
+
+    private static StackPanel TableGrid(AnalyseTable t)
+    {
+        var grid = new Grid { ColumnSpacing = 18, RowSpacing = 2, Margin = new Thickness(0, 6, 0, 2) };
+        foreach (var _ in t.Columns)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        for (var c = 0; c < t.Columns.Count; c++)
+            AddCell(grid, new TextBlock { Text = t.Columns[c], FontSize = 12, FontWeight = FontWeight.SemiBold, Classes = { "muted" } }, 0, c);
+        var r = 1;
+        foreach (var row in t.Rows)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            for (var c = 0; c < row.Count && c < t.Columns.Count; c++)
+                AddCell(grid, new TextBlock { Text = row[c], FontSize = 12 }, r, c);
+            r++;
+        }
+        return new StackPanel { Spacing = 2, Children = { new TextBlock { Text = t.Title, FontSize = 12, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) }, grid } };
     }
 
     private static string EventText(GlitchEvent e) =>
@@ -434,45 +616,52 @@ public sealed partial class MainWindow
         grid.Children.Add(c);
     }
 
-    private Border Filmstrip(GlitchReport rep)
+    /// <summary>Every frame of the strip as a thumbnail (flagged frames outlined), with this tab's own large preview.</summary>
+    private Border Filmstrip(string tool, GlitchReport rep)
     {
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(new TextBlock { Text = $"Every frame from {Format.Time(_glStrip[0].Time)} to {Format.Time(_glStrip[^1].Time)} — click one to see it large", Classes = { "header" } });
         var wrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 4, LineSpacing = 4 };
+        var preview = new Image { Stretch = Stretch.Uniform, MaxHeight = 560, HorizontalAlignment = HorizontalAlignment.Left };
+        var caption = new TextBlock { FontSize = 12, Classes = { "muted" } };
+        void Show(StripFrame f)
+        {
+            var old = preview.Source as Bitmap;
+            var bmp = TryLoadBitmap(f.Png);
+            preview.Source = bmp;
+            if (bmp != null)
+                _stripPreviews.Add(bmp);
+            if (old != null && _stripPreviews.Remove(old))
+                old.Dispose();
+            caption.Text = $"Frame at {Format.Time(f.Time)}" + (_anItem != null ? $" · {_anItem.Name}" : "");
+        }
         var fps = rep.Fps > 0 ? rep.Fps : 24;
+        // the events this tab is about outline the frames (the overview: every video event)
+        var marks = rep.Events.Where(e => e.Stream == "video" && (tool == AnalyseTools.Overview || e.Tool == tool)).ToList();
         foreach (var f in _glStrip)
         {
-            var level = rep.Events.Where(e => e.Stream == "video" && f.Time >= e.Time - 0.5 / fps && f.Time <= e.Time + e.Length + 0.5 / fps).Select(e => e.Level).DefaultIfEmpty(-1).Max();
-            var img = new Image { Source = TryLoadBitmap(f.Png), Width = 150, Stretch = Stretch.Uniform };
+            var level = marks.Where(e => f.Time >= e.Time - 0.5 / fps && f.Time <= e.Time + e.Length + 0.5 / fps).Select(e => e.Level).DefaultIfEmpty(-1).Max();
+            var img = new Image { Source = _stripThumbs.GetValueOrDefault(f.Png), Width = 150, Stretch = Stretch.Uniform };
             var cell = new StackPanel { Spacing = 1, Children = { img, new TextBlock { Text = Format.Time(f.Time), FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center } } };
             var border = new Border { Child = cell, BorderThickness = new Thickness(2), Padding = new Thickness(1), Cursor = new Cursor(StandardCursorType.Hand) };
             if (level >= 0)
                 border.Bind(Border.BorderBrushProperty, border.GetResourceObservable(LevelBrush(level)));
             if (Math.Abs(f.Time - _glNearTime) < 0.5 / fps)
                 border.Background = new SolidColorBrush(Color.FromArgb(60, 128, 160, 255));
-            ToolTip.SetTip(border, Format.Time(f.Time) + (level == 2 ? " · looks damaged" : level == 1 ? " · worth a look" : level == 0 ? " · flash / strobe / edit (harmless)" : ""));
+            ToolTip.SetTip(border, Format.Time(f.Time) + (level == 2 ? " · looks damaged" : level == 1 ? " · worth a look" : level == 0 ? " · explained (harmless)" : ""));
             var frame = f;
-            border.PointerPressed += (_, _) => ShowStripFrame(frame);
+            border.PointerPressed += (_, _) => Show(frame);
             wrap.Children.Add(border);
         }
         panel.Children.Add(wrap);
-        // the preview controls are reused: take them out of the previous card first
-        (_glPreviewCaption.Parent as Panel)?.Children.Remove(_glPreviewCaption);
-        (_glPreview.Parent as Panel)?.Children.Remove(_glPreview);
-        panel.Children.Add(_glPreviewCaption);
-        panel.Children.Add(_glPreview);
-        ShowStripFrame(_glStrip.MinBy(f => Math.Abs(f.Time - _glNearTime))!);
+        panel.Children.Add(caption);
+        panel.Children.Add(preview);
+        _stripShow[tool] = Show;
+        Show(_glStrip.MinBy(f => Math.Abs(f.Time - _glNearTime))!);
         return new Border { Classes = { "card" }, Child = panel };
     }
 
-    private void ShowStripFrame(StripFrame f)
-    {
-        var old = _glPreview.Source as Bitmap;
-        _glPreview.Source = TryLoadBitmap(f.Png);
-        if (!ReferenceEquals(old, _glPreview.Source))
-            old?.Dispose();
-        _glPreviewCaption.Text = $"Frame at {Format.Time(f.Time)}" + (_anItem != null ? $" · {_anItem.Name}" : "");
-    }
+    // ================= text =================
 
     /// <summary>The Analyse results as plain text (Copy results / Save results as text).</summary>
     private string AnalyseText()
@@ -484,10 +673,7 @@ public sealed partial class MainWindow
         void Part(string title, GlitchReport rep)
         {
             sb.AppendLine().AppendLine(title).AppendLine("Checked: " + string.Join(" · ", rep.Streams));
-            foreach (var f in rep.Findings.OrderByDescending(f => f.Level))
-                sb.AppendLine($"{(f.Level == 2 ? "!!" : f.Level == 1 ? " !" : "  ")} {f.Area}: {f.Text}");
-            foreach (var e in rep.Events)
-                sb.AppendLine($"{(e.Level == 2 ? "!!" : e.Level == 1 ? " !" : "  ")} {(e.Approximate ? "≈" : " ")}{Format.Time(e.Time)}  {e.Stream}  {e.Kind}: {EventText(e)}");
+            AnalyseReportText.Write(sb, rep, all: true);
         }
         if (_glNear != null)
             Part($"Around {Format.Time(_glNearTime)} ({Format.Time(_glNear.Start, false)}–{Format.Time(_glNear.End, false)})", _glNear);

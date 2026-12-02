@@ -54,8 +54,8 @@ public sealed partial class MainWindow : Window
     private readonly ToggleButton _compareToggle = new() { Content = "Compare", Classes = { "seg" } };
     private readonly ToggleButton _analyseToggle = new() { Content = "Analyse", Classes = { "seg" } };
     private readonly TextBlock _modeHint = new() { Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-    private readonly MenuItem _viewSpot = new() { Header = "_Spot", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D1, KeyModifiers.Control) };
-    private readonly MenuItem _viewCompare = new() { Header = "_Compare", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D2, KeyModifiers.Control) };
+    private readonly MenuItem _viewSpot = new() { Header = "_Spot", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D2, KeyModifiers.Control) };
+    private readonly MenuItem _viewCompare = new() { Header = "_Compare", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D1, KeyModifiers.Control) };
     private readonly MenuItem _viewAnalyse = new() { Header = "_Analyse", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D3, KeyModifiers.Control) };
     private readonly TextBlock _spotStatus = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Controls.JobArea _spotJob = new();
@@ -175,7 +175,6 @@ public sealed partial class MainWindow : Window
                         }),
                     },
                 },
-                SpotMenu(),
                 new MenuItem
                 {
                     Header = "_Compare",
@@ -200,6 +199,7 @@ public sealed partial class MainWindow : Window
                         InCompare("Copy summary (_Markdown)", () => CopySummaryAsync(Share.SummaryFormat.Markdown)),
                     },
                 },
+                SpotMenu(),
                 new MenuItem
                 {
                     Header = "_Analyse",
@@ -220,8 +220,8 @@ public sealed partial class MainWindow : Window
                     Header = "_View",
                     Items =
                     {
-                        _viewSpot,
                         _viewCompare,
+                        _viewSpot,
                         _viewAnalyse,
                     },
                 },
@@ -367,23 +367,23 @@ public sealed partial class MainWindow : Window
         _compareView = body;
 
         // mode switch: Spot (encoder spotting of MP3 / FLAC) or Compare (releases side by side)
-        ToolTip.SetTip(_spotToggle, "Spot (Ctrl+1): which encoder made each MP3 / FLAC file, and is the stream intact");
-        ToolTip.SetTip(_compareToggle, "Compare (Ctrl+2): screenshots, audio, video and quality metrics of releases side by side");
-        ToolTip.SetTip(_analyseToggle, "Analyse (Ctrl+3): check one release for playback glitches — damaged or frozen frames, decoder errors, audio dropouts — over the whole title or around a reported time");
+        ToolTip.SetTip(_spotToggle, "Spot (Ctrl+2): which encoder made each MP3 / FLAC file, and is the stream intact");
+        ToolTip.SetTip(_compareToggle, "Compare (Ctrl+1): screenshots, audio, video and quality metrics of releases side by side");
+        ToolTip.SetTip(_analyseToggle, "Analyse (Ctrl+3): check one release for trouble — duped frames, bad picture, video and audio, black & silence, interlacing, bitrate — over the whole title or around a reported time");
         _spotToggle.Click += (_, _) => SetMode(AppMode.Spot);
         _compareToggle.Click += (_, _) => SetMode(AppMode.Compare);
         _analyseToggle.Click += (_, _) => SetMode(AppMode.Analyse);
         _analyseView = BuildAnalyseView();
         KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D3, KeyModifiers.Control), Command = new SimpleCommand(() => { SetMode(AppMode.Analyse); return Task.CompletedTask; }) });
-        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D1, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(true)) });
+        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D1, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(false)) });
         KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.F5), Command = new SimpleCommand(() => { if (_spotMode) _spot.Rescan(); return Task.CompletedTask; }) });
-        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D2, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(false)) });
+        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D2, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(true)) });
         var modeBar = new Border
         {
             Classes = { "footer" },
             Padding = new Thickness(10, 5),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _spotToggle, _compareToggle, _analyseToggle, new Border { Width = 10 }, _modeHint } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _compareToggle, _spotToggle, _analyseToggle, new Border { Width = 10 }, _modeHint } },
         }.Themed(Border.BorderBrushProperty, "EdgeBrush");
         DockPanel.SetDock(modeBar, Dock.Top);
 
@@ -451,7 +451,7 @@ public sealed partial class MainWindow : Window
         _modeHint.Text = mode switch
         {
             AppMode.Spot => "Which encoder made each MP3 / FLAC file, with which settings, and is the stream intact",
-            AppMode.Analyse => "One release checked for playback glitches: damaged, missing or frozen frames, decoder errors, audio dropouts and clicks",
+            AppMode.Analyse => "One release checked for trouble: duped frames, bad picture, bad video, bad audio, black & silence, interlacing, bitrate",
             _ => "Releases side by side: screenshots, audio, video, quality metrics, remasters, subtitles",
         };
         if (spot)
@@ -616,7 +616,7 @@ public sealed partial class MainWindow : Window
           F5               rescan
 
         Anywhere
-          Ctrl+1 / 2 / 3   Spot / Compare / Analyse mode
+          Ctrl+1 / 2 / 3   Compare / Spot / Analyse mode
           Ctrl+O           open (Spot: folder · Compare: add files · Analyse: file to check)
           Ctrl+L           open saved results (.cess spot results / .cesc comparison)
           Ctrl+S           save results (Spot: .cess · Compare: .cesc);  Ctrl+Shift+S  save as

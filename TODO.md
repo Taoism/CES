@@ -18,6 +18,11 @@ Open:
       every track; decoder/demuxer messages merged and explained). Frame chart, change-per-second chart, filmstrip
       of every frame +-1 s with a large preview; copy / save as text. CLI `ces analyze`. Tested on a 2:22 1080p concert
       reported glitchy: strobe passages only, no damage.
+- [x] Analyse tools (2026-12-01, user: "multiple tools like duped frames, bad audio, bad picture, bad video and a few
+      others"; modes now ordered Compare / Spot / Analyse = Ctrl+1/2/3): tabs Overview, Duped frames, Bad picture, Bad
+      video, Bad audio, Black & silence, Interlacing, Bitrate, all from the same single ffmpeg run (filter_complex split:
+      64x36 frames + sampled full-size frames through idet/signalstats/cropdetect/blockdetect/blurdetect; framecrc of a
+      video stream copy for packets). Ces.Core/Analysis/AnalyseData.cs, AnalyseDetectors.cs, AnalyseReportText.cs.
 - [ ] Analyse: add the check to the HTML report / Compare all?; calibrate on a release with real damage (bad rip,
       broken RAR) to confirm the damage levels
 - [x] Report export as one archive (2026-11-21): File › Export writes a .zip or .tar.gz with index.html + images,

@@ -25,6 +25,9 @@ public sealed class GlitchEvent
     /// <summary>How many raw occurrences were merged into this event.</summary>
     public int Count { get; set; } = 1;
 
+    /// <summary>The Analyse tool the event belongs to (<see cref="AnalyseTools"/>); set by the scanner.</summary>
+    public string Tool { get; set; } = "";
+
     /// <summary>The time is only known roughly (a decoder message, placed at the frame being read at that moment).</summary>
     public bool Approximate { get; set; }
 
@@ -60,6 +63,12 @@ public sealed class FrameData
     public List<float> BandDiff { get; } = [];
     public List<float> BandSkip { get; } = [];
     public List<float> BandMean { get; } = [];
+
+    /// <summary>
+    /// How far a frame is from the average of its two neighbours (NaN at the ends): near 0 while the neighbours differ
+    /// means the frame is a blend of them (frame-rate conversion by blending, or a fade).
+    /// </summary>
+    public List<float> Blend { get; } = [];
 
     public int Count => Mean.Count;
 
@@ -121,12 +130,17 @@ public sealed class FrameData
         // the frame before this one now has both neighbours
         if (_prev2 != null)
         {
+            long bl = 0;
+            for (var i = 0; i < ys; i++)
+                bl += Math.Abs(2 * _prev![i] - _prev2[i] - y[i]);
+            Blend.Add(bl / (2f * ys));
             Skip.Add(Mad(_prev2, y, 0, ys));
             for (var b = 0; b < Bands; b++)
                 BandSkip.Add(Mad(_prev2, y, b * rows * W, (b + 1) * rows * W));
         }
         else if (_prev != null)
         {
+            Blend.Add(float.NaN);
             Skip.Add(float.NaN);
             BandSkip.AddRange(Enumerable.Repeat(float.NaN, Bands));
         }
@@ -139,6 +153,7 @@ public sealed class FrameData
     {
         while (Skip.Count < Count)
         {
+            Blend.Add(float.NaN);
             Skip.Add(float.NaN);
             BandSkip.AddRange(Enumerable.Repeat(float.NaN, Bands));
         }
@@ -178,6 +193,42 @@ public sealed class AudioWindows
     /// <summary>Runs of at least three full-scale samples in a row.</summary>
     public long ClipRuns { get; private set; }
 
+    /// <summary>Whole-track sums per channel: Σx (DC offset), Σx² (level) and the largest |x|.</summary>
+    public double[] ChannelSum { get; private set; } = [];
+    public double[] ChannelSq { get; private set; } = [];
+    public int[] ChannelPeak { get; private set; } = [];
+
+    /// <summary>Σ x_a·x_b over the whole track, [a × Channels + b] (a &lt; b): how alike two channels are.</summary>
+    public double[] Cross { get; private set; } = [];
+
+    /// <summary>Correlation of channels <paramref name="a"/> and <paramref name="b"/> over the whole track (-1 … 1; 0 when either is silent).</summary>
+    public double Correlation(int a, int b)
+    {
+        if (a == b || Samples == 0 || a >= Channels || b >= Channels)
+            return a == b ? 1 : 0;
+        if (a > b)
+            (a, b) = (b, a);
+        var n = (double)Samples;
+        var ma = ChannelSum[a] / n;
+        var mb = ChannelSum[b] / n;
+        var va = ChannelSq[a] / n - ma * ma;
+        var vb = ChannelSq[b] / n - mb * mb;
+        if (va <= 1e-9 || vb <= 1e-9)
+            return 0;
+        return (Cross[a * Channels + b] / n - ma * mb) / Math.Sqrt(va * vb);
+    }
+
+    /// <summary>Whole-track RMS level of a channel in dBFS (-200 for digital silence).</summary>
+    public double ChannelDb(int c)
+    {
+        if (Samples == 0)
+            return -200;
+        var rms = Math.Sqrt(ChannelSq[c] / Samples) / 32768;
+        return rms > 0 ? 20 * Math.Log10(rms) : -200;
+    }
+
+    private short[]? _cur;
+
     public int Windows => Channels == 0 ? 0 : RmsDb.Count / Channels;
 
     private int WindowSamples => Math.Max(1, (int)Math.Round(Rate * WindowSeconds));
@@ -199,6 +250,14 @@ public sealed class AudioWindows
         _maxJump ??= new float[Channels];
         _zero ??= Enumerable.Repeat(true, Channels).ToArray();
         _clip ??= new int[Channels];
+        if (ChannelSum.Length != Channels)
+        {
+            ChannelSum = new double[Channels];
+            ChannelSq = new double[Channels];
+            ChannelPeak = new int[Channels];
+            Cross = new double[Channels * Channels];
+        }
+        _cur ??= new short[Channels];
         var frameBytes = 2 * Channels;
         ReadOnlySpan<byte> span = data;
         byte[]? joined = null;
@@ -214,7 +273,13 @@ public sealed class AudioWindows
             for (var c = 0; c < Channels; c++)
             {
                 var s = (short)(span[p + 2 * c] | (span[p + 2 * c + 1] << 8));
+                _cur[c] = s;
                 _sq[c] += s * (double)s;
+                ChannelSum[c] += s;
+                ChannelSq[c] += s * (double)s;
+                var abs = Math.Abs((int)s);
+                if (abs > ChannelPeak[c])
+                    ChannelPeak[c] = abs;
                 if (s != 0)
                     _zero[c] = false;
                 if (s is >= 32766 or <= -32767)
@@ -234,6 +299,12 @@ public sealed class AudioWindows
                         _maxJump[c] = j;
                     _last[c] = s;
                 }
+            }
+            for (var a = 0; a < Channels - 1; a++)
+            {
+                double xa = _cur[a];
+                for (var b = a + 1; b < Channels; b++)
+                    Cross[a * Channels + b] += xa * _cur[b];
             }
             _last ??= ReadFrame(span, p);
             Samples++;

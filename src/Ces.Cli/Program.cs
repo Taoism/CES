@@ -631,17 +631,11 @@ static async Task AnalyzeAsync(CompareItem it, FfTools tools, string temp, CliAr
     var scanner = new GlitchScanner(tools, temp);
     var rep = await scanner.ScanAsync(it.Title, opt, progress, ct);
     Console.WriteLine("   checked: " + string.Join(" · ", rep.Streams) + (rep.FromCache ? "  (from cache)" : $"  ({rep.Seconds:0} s)"));
-    PrintFindings(rep.Findings);
     var all = cli.Has("all");
-    var shown = rep.Events.Where(e => all || e.Level > 0).ToList();
-    if (shown.Count > 0)
-        Console.WriteLine();
-    foreach (var e in shown)
-    {
-        var mark = e.Level == 2 ? "!!" : e.Level == 1 ? " !" : "  ";
-        Console.WriteLine($"  {mark} {(e.Approximate ? "≈" : " ")}{Format.Time(e.Time)}  {e.Stream,-12} {e.Kind}: {e.Text}");
-    }
-    var hidden = rep.Events.Count - shown.Count;
+    var only = cli.Get("tool")?.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var text = new System.Text.StringBuilder();
+    var hidden = AnalyseReportText.Write(text, rep, all, only);
+    Console.Write(text.ToString());
     if (hidden > 0)
         Console.WriteLine($"     ({hidden} harmless event{(hidden == 1 ? "" : "s")} hidden: --all lists them)");
     if (cli.Get("strip") is { } dir && opt.At is { } center)

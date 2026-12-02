@@ -48,11 +48,14 @@ internal static class Help
           audio     Loudness (EBU R128), per-channel stats, used bits, spectrum cutoff (lossy/upsampled check), spectrogram
                       --track N[,N]|all   (default 1)   --full  whole title instead of 8 × 20 s windows
                       --out DIR        save the spectrogram PNGs
-          analyze   Playback check of each source: decode errors, missing/repeated/frozen/odd/damaged frames,
-                    green blocks, black flashes, strobe light, audio dropouts, gaps and clicks (reads the title once)
+          analyze   Check each source for trouble, reading the title once. Tools: dupes (repeated, frozen,
+                    dropped, blended frames), picture (damaged/odd/green frames, blocking, blur, levels, bars),
+                    video (decoder/container errors, timestamps, keyframes, corrupt packets), audio (dropouts,
+                    clicks, clipping, dead/inverted/copied channels, DC offset), black (black and silence),
+                    interlace (progressive/interlaced/telecined, combing), bitrate (per second, collapses)
                       --at T           check only around T (e.g. 1:46:09)   --span S  seconds each side (default 10)
                       --track N[,N]|all|none   audio tracks (default all)   --strip DIR  frames around --at as PNGs
-                      --all            also list harmless events (flashes, strobe)
+                      --tool ID[,ID]   only these tools' sections   --all  also list harmless events (flashes, strobe)
           metrics   PSNR / SSIM / VMAF / XPSNR of each source against the first
                       --metrics psnr,ssim,vmaf,xpsnr   --start T   --length T (default 60 s, middle)
                       --subsample N    every N-th frame   --no-crop  no automatic reference crop

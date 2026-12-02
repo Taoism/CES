@@ -2,14 +2,14 @@
 
 A dark, cross-platform (Avalonia / .NET 10) tool with three modes and one command line, `ces`:
 
-- **Spot** — point it at a folder of MP3 or FLAC files and it tells you which encoder made each one, with which
-  settings, and whether the stream is intact (a modern take on EncSpot).
 - **Compare** — Blu-ray, DVD and video releases side by side: frame-exact screenshots, sync, audio, video, quality
   metrics, remasters and subtitles.
-- **Analyse** — one release checked for playback glitches: decoder errors, missing, repeated, frozen or damaged frames,
-  green blocks, audio dropouts and clicks, over the whole title or around a time someone reported.
+- **Spot** — point it at a folder of MP3 or FLAC files and it tells you which encoder made each one, with which
+  settings, and whether the stream is intact (a modern take on EncSpot).
+- **Analyse** — one release checked for trouble with a set of tools — duped frames, bad picture, bad video, bad audio,
+  black & silence, interlacing, bitrate — over the whole title or around a time someone reported.
 
-All modes share one window, menu and status bar; switch with the Spot / Compare / Analyse buttons or Ctrl+1 / 2 / 3. In Spot,
+All modes share one window, menu and status bar; switch with the Compare / Spot / Analyse buttons or Ctrl+1 / 2 / 3. In Spot,
 select two or more files and choose **Compare selected** to open them in Compare. The bottom right of the status bar
 always shows what is running (job, count, elapsed time, progress) with a **Stop** button.
 
@@ -176,23 +176,28 @@ is detected and inverse-telecined (field matching + decimation) so frames pair o
 ## Analyse mode
 
 Someone reports "a glitch at 1:46:09" and it plays fine for you? Open the release (double-click it in the tree, drop
-it on the window, or Analyse › Open file), type the time next to **Around** and press Enter. CES reads the seconds
-around it (±10 s by default) and shows:
+it on the window, or Analyse › Open file), type the time next to **Around** and press Enter — or press **Check whole
+title**. CES reads the title once (every frame, sampled frames at full size, the packets as stored and every audio
+track at the same time; a film takes a few minutes) and every tool gets its own tab:
 
-- what it found, worst first — **damage** (decoder errors, missing frames, frozen picture, green blocks, damaged
-  frames, audio dropouts), **worth a look** (an odd frame, a lone black frame, a repeated frame, a click in one track
-  only) and **harmless** look-alikes it can explain: strobe light and camera flashes, rapid cutting, stills put in by
-  the editor, percussion clicks that are in every audio track (i.e. in the recording itself);
-- a chart of every frame's brightness and change from the frame before (click it to look at that moment);
-- every frame of the two seconds around the time as a filmstrip, flagged frames outlined; click one to see it large.
+| Tab | What it checks |
+|---|---|
+| **Overview** | the result, one line per tool (click to open its tab), the worst places of all tools; around a time also a chart of every frame and a filmstrip |
+| **Duped frames** | repeated and frozen frames in motion, dropped frames (timestamp gaps), the repeat pattern of a frame-rate conversion ("one frame in every 25 is a repeat"), frames blended from their neighbours (PAL ↔ NTSC style conversions, ghosting) |
+| **Bad picture** | damaged, odd and green frames, black flashes; macroblocking (blockdetect) and softness (blurdetect); black and white levels (full-range picture in a limited stream, washed-out blacks); black bars, uneven bars and shots in another aspect ratio |
+| **Bad video** | decoder and container errors and warnings (explained), timestamps that jump back, packets the container marks corrupt, keyframe spacing (long gaps make seeking land late) |
+| **Bad audio** | dropouts, sound gaps, clicks, clipping, audio that ends early; a table per track of every channel's level, peak and DC offset; dead channels, channels out of phase, mono presented as stereo, surrounds copied from the fronts |
+| **Black & silence** | black stretches and silent stretches (a track that goes silent while another plays is damage), black or silence at the start and end |
+| **Interlacing** | progressive, interlaced or telecined (idet over every frame), interlaced picture in a stream marked progressive, wrong field order, combing |
+| **Bitrate** | video bitrate per second with average, peak and lowest, peaks above Blu-ray's 40 Mbps, sudden collapses while the picture moves |
 
-**Check whole title** reads the title once from start to end — every frame, and every audio track at the same time
-(a film takes a few minutes) — and adds a chart of the picture change per second; clicking a time in the list or the
-chart checks the seconds there. Container and decoder warnings are explained too (for example TrueHD keyframes marked
-wrongly, which only matters to players after a seek). Analyse › Copy results / Save results as text gives the whole
-list as text. Results of whole-title checks are kept in the results cache.
+Each finding is marked **damage**, **worth a look** or **harmless**: look-alikes it can explain — strobe light and
+camera flashes, rapid cutting, stills put in by the editor, percussion clicks in every audio track, fades — are told
+apart from damage. Clicking a time or a chart checks the seconds there; around a time, the filmstrip shows every frame
+of the two seconds (flagged frames outlined), click one to see it large. Analyse › Copy results / Save results as text
+gives every tool as text. Results of whole-title checks are kept in the results cache.
 
-Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--all]`.
+Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--tool dupes,audio,…] [--all]`.
 
 ## More screenshots
 
@@ -216,7 +221,7 @@ ces sync   <reference> <other…> [--whole] [--edits]
 ces shots  <source…> [-n 6 | --at 1:02:03,… | --random | --chapters | --smart] [--subs eng] [--auto-sync] [--out DIR] [--slowpics] [--summary bbcode]
 ces video  <source…> [--points 8] [--curve]
 ces audio  <source…> [--track 1|all] [--full] [--out DIR]
-ces analyze <source> [--at T [--span 10] [--strip DIR]] [--track N,N|all|none] [--all]
+ces analyze <source> [--at T [--span 10] [--strip DIR]] [--track N,N|all|none] [--tool ID,…] [--all]
 ces metrics <reference> <other…> [--metrics psnr,ssim,vmaf,xpsnr] [--start T] [--length 60]
 ces grade  <reference> <other…> [-n 8 | --at T,…] [--windows 5] [--no-temporal] [--curve]
                                                           (remaster: framing, grade, grade over time, frame checks)

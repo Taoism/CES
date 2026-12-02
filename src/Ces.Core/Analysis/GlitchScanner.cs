@@ -31,7 +31,12 @@ public sealed class GlitchReport
     public int Frames { get; set; }
     public List<string> Streams { get; set; } = [];
     public List<GlitchEvent> Events { get; set; } = [];
-    public List<Finding> Findings { get; set; } = [];
+    public List<ToolFinding> Findings { get; set; } = [];
+    public List<AnalyseChart> Charts { get; set; } = [];
+    public List<AnalyseTable> Tables { get; set; } = [];
+
+    /// <summary>Frames sampled at full size for the picture and interlacing tools.</summary>
+    public int PictureSamples { get; set; }
 
     /// <summary>Largest frame-to-frame change per second of the scanned part (for the overview chart).</summary>
     public List<float> ChangePerSecond { get; set; } = [];
@@ -42,8 +47,12 @@ public sealed class GlitchReport
     public double Seconds { get; set; }
     public bool FromCache { get; set; }
 
-    public int Suspicious => Events.Count(e => e.Level >= 2);
-    public int Notable => Events.Count(e => e.Level == 1);
+    public int Suspicious => Events.Count(e => e.Level >= 2) + Findings.Count(f => f.Level >= 2 && f.Tool != AnalyseTools.Overview);
+    public int Notable => Events.Count(e => e.Level == 1) + Findings.Count(f => f.Level == 1 && f.Tool != AnalyseTools.Overview);
+
+    /// <summary>Worst level of a tool's events and findings (-1 = nothing at all).</summary>
+    public int WorstOf(string tool) =>
+        Events.Where(e => e.Tool == tool).Select(e => e.Level).Concat(Findings.Where(f => f.Tool == tool).Select(f => f.Level)).DefaultIfEmpty(-1).Max();
 
     /// <summary>One line for status bars and cards.</summary>
     public string Verdict =>
@@ -91,12 +100,24 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         args.AddRange(InputBuilder.WithoutHwaccel(input.Args));
 
         var frames = new FrameData();
+        var samples = new PictureSamples();
+        var packets = new PacketData();
+        Directory.CreateDirectory(tempDir);
+        var packetFile = Path.Combine(tempDir, "packets-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
         await using var videoSink = new FrameSink(frames);
         if (hasVideo)
         {
-            args.AddRange(["-map", "0:v:0", "-an", "-sn", "-dn",
-                "-vf", InputBuilder.IvtcPrefix(title) + input.TrimFilter + $"scale={FrameData.W}:{FrameData.H}:flags=area,format=yuv420p,showinfo",
-                "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
+            // one decode, two branches: every frame at 64x36 (playback check, duped frames, black) and sampled frames at
+            // full size (picture: levels, blocking, blur, bars); idet sees every frame for interlacing
+            var every = whole ? Math.Max(1, (int)Math.Round(fps)) : 1;
+            var graph = $"[0:v:0]{input.TrimFilter}split=2[g][p];"
+                + $"[g]{InputBuilder.IvtcPrefix(title)}scale={FrameData.W}:{FrameData.H}:flags=area,format=yuv420p,showinfo[gout];"
+                + $"[p]idet,select='not(mod(n\\,{every}))',signalstats,cropdetect=limit=24:round=2:reset=1:skip=0,blockdetect,scale=960:-2,blurdetect,metadata=mode=print[pout]";
+            args.AddRange(["-filter_complex", graph,
+                "-map", "[gout]", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+                "-map", "[pout]", "-fps_mode", "passthrough", "-f", "null", "-",
+                // the packets as stored (no decode): sizes, keyframes, corrupt flags, timestamps
+                "-map", "0:v:0", "-c:v", "copy", "-f", "framecrc", packetFile]);
         }
 
         // one listener per audio track; ffmpeg connects to each when it opens its outputs
@@ -126,14 +147,27 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         var lastReport = 0L;
         var span = Math.Max(1, end - start);
         var label = whole ? "whole title" : $"{Format.Time(start, false)}–{Format.Time(end, false)}";
+        double ToTitle(double pts) => start - input.Skip + pts - (input.VideoTrimStart - input.Skip);
         void OnLine(string line)
         {
+            if (line.StartsWith("[Parsed_metadata", StringComparison.Ordinal) || line.StartsWith("[Parsed_idet", StringComparison.Ordinal))
+            {
+                var lm = LogRegex().Match(line);
+                if (lm.Success)
+                {
+                    if (lm.Groups["mod"].Value.StartsWith("Parsed_metadata", StringComparison.Ordinal))
+                        samples.AddLine(lm.Groups["msg"].Value.Trim(), ToTitle);
+                    else
+                        samples.AddIdetSummary(lm.Groups["msg"].Value.Trim());
+                }
+                return;
+            }
             if (line.Contains("[Parsed_showinfo", StringComparison.Ordinal))
             {
                 var m = PtsRegex().Match(line);
                 if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var pts))
                 {
-                    var t = start - input.Skip + pts - (input.VideoTrimStart - input.Skip);
+                    var t = ToTitle(pts);
                     times.Add(t);
                     now = t;
                     var ms = Environment.TickCount64;
@@ -168,7 +202,22 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         if (hasVideo && frames.Count == 0)
             throw new InvalidOperationException("ffmpeg read no frames:" + Environment.NewLine + Tail(res.StdErr));
 
-        var rep = new GlitchReport { Start = start, End = end, Whole = whole, Fps = fps, Frames = frames.Count };
+        if (hasVideo && File.Exists(packetFile))
+        {
+            try
+            {
+                // the stream copy starts where the input was cut: its time 0 is the cut point
+                foreach (var pl in await File.ReadAllLinesAsync(packetFile, CancellationToken.None).ConfigureAwait(false))
+                    packets.AddLine(pl, start - input.Skip);
+            }
+            finally
+            {
+                File.Delete(packetFile);
+            }
+        }
+
+        var rep = new GlitchReport { Start = start, End = end, Whole = whole, Fps = fps, Frames = frames.Count, PictureSamples = samples.Count };
+        var results = new ToolResult();
         for (var i = 0; i < Math.Min(frames.Count, times.Count); i++)
             frames.Times.Add(times[i]);
         if (frames.Times.Count < frames.Count)
@@ -178,25 +227,42 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
             rep.Streams.Add("video: " + (info.Video!.CodecDisplay.Length > 0 ? info.Video.CodecDisplay : info.Video.Codec));
             var segStarts = title.Segments.Skip(1).Select(s => s.TitleStart).ToList();
             var (ev, fi) = GlitchDetector.Video(frames, fps, segStarts, title.Duration);
-            rep.Events.AddRange(ev);
-            rep.Findings.AddRange(fi);
+            results.Events.AddRange(ev);
+            results.Findings.AddRange(fi.Select(f => ToolFinding.Of(f.Area == "Repeated frames" ? AnalyseTools.Dupes : AnalyseTools.Picture, f)));
             Overview(frames, rep, whole);
             var videoEnd = frames.Times.Count > 0 ? frames.Times[^1] + 1 / Math.Max(1, fps) : start + frames.Count / Math.Max(1, fps);
             if (end - videoEnd > 2)
-                rep.Findings.Add(new Finding { Area = "Video", Level = 2, Text = $"the video stops at {Format.Time(videoEnd)}, {end - videoEnd:0.0} s before the end of the scanned part." });
+                results.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "Video", Level = 2, Text = $"the video stops at {Format.Time(videoEnd)}, {end - videoEnd:0.0} s before the end of the scanned part." });
+            results.Add(ToolDetectors.Dupes(frames, fps, start, whole));
+            results.Add(ToolDetectors.Picture(samples, info.Video!.Width, info.Video.Height, info.Video.ColorRange, whole));
+            results.Add(ToolDetectors.Interlace(samples, info.Video.FieldOrder, fps));
+            results.Add(ToolDetectors.Stream(packets, start, end, whole, frames));
         }
+        var tracksRead = new List<(string Stream, AudioWindows A)>();
         foreach (var (t, _, w) in listeners)
         {
             var name = AudioName(audio, t);
             rep.Streams.Add(name);
-            var (ev, fi) = GlitchDetector.Audio(w, name, ChannelNames(audio[t]), end - start);
-            rep.Events.AddRange(ev);
-            rep.Findings.AddRange(fi);
+            tracksRead.Add((name, w));
+            var names = ChannelNames(audio[t]);
+            var (ev, fi) = GlitchDetector.Audio(w, name, names, end - start);
+            results.Events.AddRange(ev);
+            results.Findings.AddRange(fi.Select(f => ToolFinding.Of(AnalyseTools.Audio, f)));
+            results.Add(ToolDetectors.AudioChannels(w, name, names));
         }
-        rep.Events.AddRange(GlitchDetector.MergeMessages(raw).Select(Describe));
-        rep.Events = GlitchDetector.Reconcile(rep.Events);
+        if (tracksRead.Count > 0)
+            results.Charts.Add(ToolDetectors.AudioLevels(tracksRead));
+        results.Add(ToolDetectors.BlackAndSilence(hasVideo ? frames : null, fps, tracksRead, start, end, whole));
+        results.Events.AddRange(GlitchDetector.MergeMessages(raw).Select(Describe));
+        rep.Events = GlitchDetector.Reconcile(results.Events);
+        foreach (var e in rep.Events)
+            e.Tool = AnalyseTools.ToolOf(e);
+        rep.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
+        rep.Findings.AddRange(results.Findings);
+        rep.Charts.AddRange(results.Charts);
+        rep.Tables.AddRange(results.Tables);
         if (!res.Ok && !ct.IsCancellationRequested)
-            rep.Findings.Add(new Finding { Area = "ffmpeg", Level = 2, Text = $"ffmpeg stopped with an error (exit code {res.ExitCode}): {Tail(res.StdErr, 3)}" });
+            rep.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "ffmpeg", Level = 2, Text = $"ffmpeg stopped with an error (exit code {res.ExitCode}): {Tail(res.StdErr, 3)}" });
         rep.Findings.Insert(0, Summary(rep));
         rep.Seconds = sw.Elapsed.TotalSeconds;
         if (key != null && res.Ok)
@@ -280,7 +346,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         }
     }
 
-    private static Finding Summary(GlitchReport rep)
+    private static ToolFinding Summary(GlitchReport rep)
     {
         var parts = new List<string> { $"{rep.Frames} frames" };
         var errors = rep.Events.Where(e => e.Kind == "Decode error").Sum(e => e.Count);
@@ -288,7 +354,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         var explained = rep.Events.Count(e => e.Level == 0);
         if (explained > 0)
             parts.Add($"{explained} harmless (flashes, strobe)");
-        return new Finding { Area = "Result", Level = rep.Suspicious > 0 ? 2 : rep.Notable > 0 ? 1 : 0, Text = char.ToUpperInvariant(rep.Verdict[0]) + rep.Verdict[1..] + " · " + string.Join(", ", parts) + "." };
+        return new ToolFinding { Tool = AnalyseTools.Overview, Area = "Result", Level = rep.Suspicious > 0 ? 2 : rep.Notable > 0 ? 1 : 0, Text = char.ToUpperInvariant(rep.Verdict[0]) + rep.Verdict[1..] + " · " + string.Join(", ", parts) + "." };
     }
 
     // ---------- decoder / demuxer messages ----------
@@ -421,7 +487,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
     {
         if (!ResultsCache.Shared.Enabled || title.Segments.Count == 0)
             return null;
-        var parts = new List<string> { CacheKind, "1", ResultsCache.BuildOf(typeof(GlitchScanner)), title.Name, title.Ivtc ? "ivtc" : "", InputBuilder.S(title.Duration), string.Join(",", tracks) };
+        var parts = new List<string> { CacheKind, "2", ResultsCache.BuildOf(typeof(GlitchScanner)), title.Name, title.Ivtc ? "ivtc" : "", InputBuilder.S(title.Duration), string.Join(",", tracks) };
         foreach (var seg in title.Segments)
         {
             if (ResultsCache.TryFileIdentity(seg.Url) is not { } id)
