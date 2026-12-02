@@ -1,13 +1,15 @@
 # CES — Compare Enc Spot
 
-A dark, cross-platform (Avalonia / .NET 10) tool with two modes and one command line, `ces`:
+A dark, cross-platform (Avalonia / .NET 10) tool with three modes and one command line, `ces`:
 
 - **Spot** — point it at a folder of MP3 or FLAC files and it tells you which encoder made each one, with which
   settings, and whether the stream is intact (a modern take on EncSpot).
 - **Compare** — Blu-ray, DVD and video releases side by side: frame-exact screenshots, sync, audio, video, quality
   metrics, remasters and subtitles.
+- **Analyse** — one release checked for playback glitches: decoder errors, missing, repeated, frozen or damaged frames,
+  green blocks, audio dropouts and clicks, over the whole title or around a time someone reported.
 
-Both modes share one window, menu and status bar; switch with the Spot / Compare buttons or Ctrl+1 / Ctrl+2. In Spot,
+All modes share one window, menu and status bar; switch with the Spot / Compare / Analyse buttons or Ctrl+1 / 2 / 3. In Spot,
 select two or more files and choose **Compare selected** to open them in Compare. The bottom right of the status bar
 always shows what is running (job, count, elapsed time, progress) with a **Stop** button.
 
@@ -171,6 +173,27 @@ is detected and inverse-telecined (field matching + decimation) so frames pair o
   File › Open exported report (or dropping the archive on the window) shows it in CES straight from the
   archive: the summary, the details and the screenshots, with the HTML version one click away in the browser.
 
+## Analyse mode
+
+Someone reports "a glitch at 1:46:09" and it plays fine for you? Open the release (double-click it in the tree, drop
+it on the window, or Analyse › Open file), type the time next to **Around** and press Enter. CES reads the seconds
+around it (±10 s by default) and shows:
+
+- what it found, worst first — **damage** (decoder errors, missing frames, frozen picture, green blocks, damaged
+  frames, audio dropouts), **worth a look** (an odd frame, a lone black frame, a repeated frame, a click in one track
+  only) and **harmless** look-alikes it can explain: strobe light and camera flashes, rapid cutting, stills put in by
+  the editor, percussion clicks that are in every audio track (i.e. in the recording itself);
+- a chart of every frame's brightness and change from the frame before (click it to look at that moment);
+- every frame of the two seconds around the time as a filmstrip, flagged frames outlined; click one to see it large.
+
+**Check whole title** reads the title once from start to end — every frame, and every audio track at the same time
+(a film takes a few minutes) — and adds a chart of the picture change per second; clicking a time in the list or the
+chart checks the seconds there. Container and decoder warnings are explained too (for example TrueHD keyframes marked
+wrongly, which only matters to players after a seek). Analyse › Copy results / Save results as text gives the whole
+list as text. Results of whole-title checks are kept in the results cache.
+
+Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--all]`.
+
 ## More screenshots
 
 | | |
@@ -193,6 +216,7 @@ ces sync   <reference> <other…> [--whole] [--edits]
 ces shots  <source…> [-n 6 | --at 1:02:03,… | --random | --chapters | --smart] [--subs eng] [--auto-sync] [--out DIR] [--slowpics] [--summary bbcode]
 ces video  <source…> [--points 8] [--curve]
 ces audio  <source…> [--track 1|all] [--full] [--out DIR]
+ces analyze <source> [--at T [--span 10] [--strip DIR]] [--track N,N|all|none] [--all]
 ces metrics <reference> <other…> [--metrics psnr,ssim,vmaf,xpsnr] [--start T] [--length 60]
 ces grade  <reference> <other…> [-n 8 | --at T,…] [--windows 5] [--no-temporal] [--curve]
                                                           (remaster: framing, grade, grade over time, frame checks)

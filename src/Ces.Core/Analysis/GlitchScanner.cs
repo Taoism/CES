@@ -1,0 +1,492 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Ces.Cache;
+using Ces.Model;
+using Ces.Tools;
+
+namespace Ces.Analysis;
+
+public sealed class GlitchScanOptions
+{
+    /// <summary>Check around this title time only (null = the whole title).</summary>
+    public double? At { get; set; }
+
+    /// <summary>Seconds before and after <see cref="At"/>.</summary>
+    public double Span { get; set; } = 10;
+
+    /// <summary>Audio tracks to check (indexes among the title's audio streams); null = all, empty = none.</summary>
+    public List<int>? Tracks { get; set; }
+}
+
+/// <summary>What a glitch scan found in one title (or in a stretch of it).</summary>
+public sealed class GlitchReport
+{
+    public double Start { get; set; }
+    public double End { get; set; }
+    public bool Whole { get; set; }
+    public double Fps { get; set; }
+    public int Frames { get; set; }
+    public List<string> Streams { get; set; } = [];
+    public List<GlitchEvent> Events { get; set; } = [];
+    public List<Finding> Findings { get; set; } = [];
+
+    /// <summary>Largest frame-to-frame change per second of the scanned part (for the overview chart).</summary>
+    public List<float> ChangePerSecond { get; set; } = [];
+
+    /// <summary>Per frame (check around a time only): title time, brightness, change against the frame before.</summary>
+    public List<double[]> FramePoints { get; set; } = [];
+
+    public double Seconds { get; set; }
+    public bool FromCache { get; set; }
+
+    public int Suspicious => Events.Count(e => e.Level >= 2);
+    public int Notable => Events.Count(e => e.Level == 1);
+
+    /// <summary>One line for status bars and cards.</summary>
+    public string Verdict =>
+        Suspicious > 0 ? $"{Suspicious} place{(Suspicious == 1 ? "" : "s")} that look like damage" + (Notable > 0 ? $", {Notable} to look at" : "")
+        : Notable > 0 ? $"no damage found; {Notable} place{(Notable == 1 ? "" : "s")} to look at"
+        : "no damage found";
+}
+
+/// <summary>A frame of a filmstrip around a checked time.</summary>
+public sealed record StripFrame(double Time, string Png);
+
+/// <summary>
+/// Reads a title once with ffmpeg and looks for what makes playback glitch: decoder and container errors, timestamp
+/// gaps, repeated / frozen / odd / partly damaged frames, green blocks, black flashes (video at 64×36 through stdout)
+/// and dropouts, gaps and clicks in every audio track (16-bit PCM, each track on its own local TCP connection, so the
+/// file is read only once).
+/// </summary>
+public sealed partial class GlitchScanner(FfTools tools, string tempDir)
+{
+    private const string CacheKind = "glitch";
+    private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+
+    public async Task<GlitchReport> ScanAsync(MediaTitle title, GlitchScanOptions opt, IProgress<string>? progress, CancellationToken ct)
+    {
+        var info = title.Info ?? throw new InvalidOperationException("The title has not been read yet.");
+        var audio = info.Audio.ToList();
+        var tracks = (opt.Tracks ?? Enumerable.Range(0, audio.Count).ToList()).Where(t => t >= 0 && t < audio.Count).Distinct().Order().ToList();
+        var whole = opt.At == null;
+        var start = whole ? 0 : Math.Max(0, opt.At!.Value - opt.Span);
+        var end = whole ? title.Duration : Math.Min(title.Duration > 0 ? title.Duration : double.MaxValue, opt.At!.Value + opt.Span);
+        double? length = whole ? null : end - start;
+
+        var key = whole ? CacheKey(title, tracks) : null;
+        if (key != null && ResultsCache.Shared.Get(CacheKind, key, GlitchJson.Default.GlitchReport) is { } hit)
+        {
+            hit.FromCache = true;
+            return hit;
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var fps = InputBuilder.FrameRate(title);
+        var hasVideo = info.Video != null && !title.IsStill;
+        var input = InputBuilder.Input(title, start, length, tempDir);
+        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "level+info", "-nostats", "-err_detect", "crccheck+bitstream" };
+        args.AddRange(InputBuilder.WithoutHwaccel(input.Args));
+
+        var frames = new FrameData();
+        await using var videoSink = new FrameSink(frames);
+        if (hasVideo)
+        {
+            args.AddRange(["-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", InputBuilder.IvtcPrefix(title) + input.TrimFilter + $"scale={FrameData.W}:{FrameData.H}:flags=area,format=yuv420p,showinfo",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]);
+        }
+
+        // one listener per audio track; ffmpeg connects to each when it opens its outputs
+        var listeners = new List<(int Track, TcpListener Listener, AudioWindows Windows)>();
+        foreach (var t in tracks)
+        {
+            var s = audio[t];
+            var ch = s.Channels > 0 ? s.Channels : 2;
+            var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            listeners.Add((t, l, new AudioWindows { Channels = ch, Rate = s.SampleRate > 0 ? s.SampleRate : 48000, Start = start }));
+            args.AddRange(["-map", $"0:a:{t}", "-vn", "-sn", "-dn",
+                "-af", input.ATrimFilter + "aresample=async=1:min_hard_comp=0.05:first_pts=0",
+                "-ac", ch.ToString(Inv), "-ar", (s.SampleRate > 0 ? s.SampleRate : 48000).ToString(Inv),
+                "-c:a", "pcm_s16le", "-f", "s16le", $"tcp://127.0.0.1:{port}"]);
+        }
+        if (!hasVideo && listeners.Count == 0)
+            throw new InvalidOperationException("Nothing to check: no video and no audio tracks picked.");
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var readers = listeners.Select(x => ReadAudioAsync(x.Listener, x.Windows, stop.Token)).ToList();
+
+        var times = new List<double>();
+        var raw = new List<GlitchEvent>();
+        var now = start;
+        var lastReport = 0L;
+        var span = Math.Max(1, end - start);
+        var label = whole ? "whole title" : $"{Format.Time(start, false)}–{Format.Time(end, false)}";
+        void OnLine(string line)
+        {
+            if (line.Contains("[Parsed_showinfo", StringComparison.Ordinal))
+            {
+                var m = PtsRegex().Match(line);
+                if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var pts))
+                {
+                    var t = start - input.Skip + pts - (input.VideoTrimStart - input.Skip);
+                    times.Add(t);
+                    now = t;
+                    var ms = Environment.TickCount64;
+                    if (progress != null && ms - lastReport > 400)
+                    {
+                        lastReport = ms;
+                        progress.Report($"Checking {label}: {Math.Clamp((t - start) / span, 0, 1):P0} ({Format.Time(t, false)})");
+                    }
+                }
+                return;
+            }
+            if (Message(line, info, now) is { } e)
+                raw.Add(e);
+        }
+
+        ProcessResult res;
+        try
+        {
+            res = await ProcessRunner.RunAsync(tools.FFmpeg, args, ct, OnLine, null, hasVideo ? videoSink : Stream.Null).ConfigureAwait(false);
+        }
+        finally
+        {
+            // ffmpeg has gone: readers end at EOF; listeners that were never connected stop waiting
+            await stop.CancelAsync().ConfigureAwait(false);
+            foreach (var x in listeners)
+                x.Listener.Stop();
+        }
+        await Task.WhenAll(readers).ConfigureAwait(false);
+        frames.Finish();
+        foreach (var x in listeners)
+            x.Windows.Finish();
+        if (hasVideo && frames.Count == 0)
+            throw new InvalidOperationException("ffmpeg read no frames:" + Environment.NewLine + Tail(res.StdErr));
+
+        var rep = new GlitchReport { Start = start, End = end, Whole = whole, Fps = fps, Frames = frames.Count };
+        for (var i = 0; i < Math.Min(frames.Count, times.Count); i++)
+            frames.Times.Add(times[i]);
+        if (frames.Times.Count < frames.Count)
+            frames.Times.Clear(); // log lines lost: fall back to frame counting
+        if (hasVideo)
+        {
+            rep.Streams.Add("video: " + (info.Video!.CodecDisplay.Length > 0 ? info.Video.CodecDisplay : info.Video.Codec));
+            var segStarts = title.Segments.Skip(1).Select(s => s.TitleStart).ToList();
+            var (ev, fi) = GlitchDetector.Video(frames, fps, segStarts, title.Duration);
+            rep.Events.AddRange(ev);
+            rep.Findings.AddRange(fi);
+            Overview(frames, rep, whole);
+            var videoEnd = frames.Times.Count > 0 ? frames.Times[^1] + 1 / Math.Max(1, fps) : start + frames.Count / Math.Max(1, fps);
+            if (end - videoEnd > 2)
+                rep.Findings.Add(new Finding { Area = "Video", Level = 2, Text = $"the video stops at {Format.Time(videoEnd)}, {end - videoEnd:0.0} s before the end of the scanned part." });
+        }
+        foreach (var (t, _, w) in listeners)
+        {
+            var name = AudioName(audio, t);
+            rep.Streams.Add(name);
+            var (ev, fi) = GlitchDetector.Audio(w, name, ChannelNames(audio[t]), end - start);
+            rep.Events.AddRange(ev);
+            rep.Findings.AddRange(fi);
+        }
+        rep.Events.AddRange(GlitchDetector.MergeMessages(raw).Select(Describe));
+        rep.Events = GlitchDetector.Reconcile(rep.Events);
+        if (!res.Ok && !ct.IsCancellationRequested)
+            rep.Findings.Add(new Finding { Area = "ffmpeg", Level = 2, Text = $"ffmpeg stopped with an error (exit code {res.ExitCode}): {Tail(res.StdErr, 3)}" });
+        rep.Findings.Insert(0, Summary(rep));
+        rep.Seconds = sw.Elapsed.TotalSeconds;
+        if (key != null && res.Ok)
+            ResultsCache.Shared.Put(CacheKind, key, rep, GlitchJson.Default.GlitchReport);
+        return rep;
+    }
+
+    /// <summary>Every frame from <paramref name="from"/> to <paramref name="to"/> (title seconds) as PNGs <paramref name="width"/> wide.</summary>
+    public async Task<List<StripFrame>> FilmstripAsync(MediaTitle title, double from, double to, int width, CancellationToken ct)
+    {
+        from = Math.Max(0, from);
+        var dir = Path.Combine(tempDir, "strip-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var input = InputBuilder.Input(title, from, to - from, tempDir);
+        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "level+info", "-nostats" };
+        args.AddRange(InputBuilder.WithoutHwaccel(input.Args));
+        args.AddRange(["-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", InputBuilder.IvtcPrefix(title) + input.TrimFilter + $"scale='trunc(iw*sar/2)*2':ih,setsar=1,scale={width}:-2,showinfo",
+            "-fps_mode", "passthrough", "-f", "image2", Path.Combine(dir, "f-%04d.png")]);
+        var times = new List<double>();
+        var res = await ProcessRunner.RunAsync(tools.FFmpeg, args, ct, line =>
+        {
+            if (!line.Contains("[Parsed_showinfo", StringComparison.Ordinal))
+                return;
+            var m = PtsRegex().Match(line);
+            if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var pts))
+                times.Add(from - input.Skip + pts - (input.VideoTrimStart - input.Skip));
+        }).ConfigureAwait(false);
+        var files = Directory.GetFiles(dir, "f-*.png").Order(StringComparer.Ordinal).ToList();
+        if (files.Count == 0)
+            throw new InvalidOperationException("No frames:" + Environment.NewLine + Tail(res.StdErr));
+        var fps = Math.Max(1, InputBuilder.FrameRate(title));
+        return files.Select((f, i) => new StripFrame(i < times.Count ? times[i] : from + i / fps, f)).ToList();
+    }
+
+    private static async Task ReadAudioAsync(TcpListener listener, AudioWindows windows, CancellationToken ct)
+    {
+        try
+        {
+            using var client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+            await using var s = client.GetStream();
+            var buf = new byte[1 << 16];
+            int n;
+            // ffmpeg closes the connection at the end: read to EOF even after the process has been seen to exit
+            while ((n = await s.ReadAsync(buf, CancellationToken.None).ConfigureAwait(false)) > 0)
+                windows.Add(buf.AsSpan(0, n));
+        }
+        catch (OperationCanceledException)
+        {
+            // never connected (ffmpeg failed before opening this output)
+        }
+        catch (SocketException)
+        {
+            // listener stopped
+        }
+        catch (ObjectDisposedException)
+        {
+            // listener stopped
+        }
+    }
+
+    private static void Overview(FrameData d, GlitchReport rep, bool whole)
+    {
+        var fps = rep.Fps > 0 ? rep.Fps : 24;
+        if (whole)
+        {
+            var per = Math.Max(1, (int)Math.Round(fps));
+            for (var i = 0; i < d.Count; i += per)
+            {
+                var max = 0f;
+                for (var k = i; k < Math.Min(d.Count, i + per); k++)
+                    max = Math.Max(max, d.Diff[k]);
+                rep.ChangePerSecond.Add(max);
+            }
+            return;
+        }
+        for (var i = 0; i < d.Count; i++)
+        {
+            var t = i < d.Times.Count ? d.Times[i] : rep.Start + i / fps;
+            rep.FramePoints.Add([t, d.Mean[i], d.Diff[i]]);
+        }
+    }
+
+    private static Finding Summary(GlitchReport rep)
+    {
+        var parts = new List<string> { $"{rep.Frames} frames" };
+        var errors = rep.Events.Where(e => e.Kind == "Decode error").Sum(e => e.Count);
+        parts.Add(errors == 0 ? "no decode errors" : $"{errors} decode error{(errors == 1 ? "" : "s")}");
+        var explained = rep.Events.Count(e => e.Level == 0);
+        if (explained > 0)
+            parts.Add($"{explained} harmless (flashes, strobe)");
+        return new Finding { Area = "Result", Level = rep.Suspicious > 0 ? 2 : rep.Notable > 0 ? 1 : 0, Text = char.ToUpperInvariant(rep.Verdict[0]) + rep.Verdict[1..] + " · " + string.Join(", ", parts) + "." };
+    }
+
+    // ---------- decoder / demuxer messages ----------
+
+    /// <summary>An error or warning line of ffmpeg's log as a raw event at the time being read, or null.</summary>
+    internal static GlitchEvent? Message(string line, MediaInfoSummary info, double now)
+    {
+        var m = LogRegex().Match(line);
+        if (!m.Success)
+            return null;
+        var module = m.Groups["mod"].Value;
+        var level = m.Groups["lvl"].Value;
+        var text = m.Groups["msg"].Value.Trim();
+        if (level is not ("error" or "warning" or "fatal") || text.Length == 0 || Benign(module, text))
+            return null;
+        var stream = StreamOf(module, info);
+        if (stream == null)
+            return null;
+        var isError = level != "warning";
+        return new GlitchEvent
+        {
+            Time = now,
+            Stream = stream,
+            Kind = stream == "container" ? "Container" : isError ? "Decode error" : "Decoder warning",
+            Level = isError ? 2 : 1,
+            Text = text,
+            Approximate = true,
+        };
+    }
+
+    private static bool Benign(string module, string text) =>
+        module.StartsWith("out#", StringComparison.Ordinal) || module.StartsWith("vost#", StringComparison.Ordinal) || module.StartsWith("aost#", StringComparison.Ordinal)
+        || module.StartsWith("tcp", StringComparison.Ordinal) || module.StartsWith("Parsed_", StringComparison.Ordinal) || module.StartsWith("swscaler", StringComparison.Ordinal)
+        || module.StartsWith("graph", StringComparison.Ordinal) || module.StartsWith("fc#", StringComparison.Ordinal) || module.StartsWith("vf#", StringComparison.Ordinal) || module.StartsWith("af#", StringComparison.Ordinal)
+        || text.StartsWith("Guessed Channel Layout", StringComparison.Ordinal)
+        || text.Contains("deprecated pixel format", StringComparison.Ordinal)
+        || text.Contains("No accelerated colorspace", StringComparison.Ordinal)
+        || text.Contains("Past duration", StringComparison.Ordinal)
+        || text.Contains("non monotonically increasing dts to muxer", StringComparison.Ordinal)
+        || text.Contains("Starting new cluster", StringComparison.Ordinal)
+        || text.Contains("Could not find codec parameters", StringComparison.Ordinal);
+
+    private static string? StreamOf(string module, MediaInfoSummary info)
+    {
+        if (module.StartsWith("in#", StringComparison.Ordinal) || module is "matroska,webm" or "mov,mp4,m4a,3gp,3g2,mj2" or "mpegts" or "mpeg" or "concat" or "avi")
+            return "container";
+        // ffmpeg 6+/7: "vist#0:0/h264", "aist#0:1/truehd" (global stream index)
+        var sm = StreamModuleRegex().Match(module);
+        if (sm.Success)
+        {
+            var idx = int.Parse(sm.Groups[2].Value, Inv);
+            if (sm.Groups[1].Value == "v")
+                return "video";
+            var audio = info.Audio.ToList();
+            var k = audio.FindIndex(a => a.Index == idx);
+            return k >= 0 ? AudioName(audio, k) : "audio";
+        }
+        var codec = module.Split(' ')[0];
+        if (info.Video is { } v && string.Equals(v.Codec, codec, StringComparison.OrdinalIgnoreCase))
+            return "video";
+        var list = info.Audio.ToList();
+        var a = list.FindIndex(x => string.Equals(x.Codec, codec, StringComparison.OrdinalIgnoreCase) || (codec == "mlp" && x.Codec == "truehd"));
+        if (a >= 0)
+            return AudioName(list, a);
+        return codec is "h264" or "hevc" or "mpeg2video" or "vc1" or "av1" or "vp9" ? "video" : codec is "subfile" or "http" or "file" ? "container" : null;
+    }
+
+    private static GlitchEvent Describe(GlitchEvent e)
+    {
+        var t = e.Text;
+        if (t.Contains("keyframes not correctly marked", StringComparison.Ordinal))
+        {
+            e.Kind = "Container";
+            e.Level = 1;
+            e.Text = "the file marks its TrueHD/audio keyframes wrongly (a muxing quirk). Playing straight through is fine, but some players lose the sound for a moment or crackle after seeking or skipping a chapter.";
+            return e;
+        }
+        if (t.Contains("concealing", StringComparison.Ordinal) || t.Contains("error while decoding MB", StringComparison.Ordinal))
+            e.Text = "damaged picture data, hidden by the decoder (" + t + "): shows as blocks or smears until the next keyframe";
+        else if (t.Contains("Invalid data found", StringComparison.Ordinal) || t.Contains("corrupt", StringComparison.OrdinalIgnoreCase))
+            e.Text = "unreadable data (" + t + ")";
+        if (e.Count > 1)
+            e.Text += $" — {e.Count} messages";
+        return e;
+    }
+
+    /// <summary>"audio 1 (TrueHD Atmos 7.1)": short enough for a list column.</summary>
+    public static string AudioName(List<StreamInfo> audio, int k)
+    {
+        var s = audio[k];
+        var codec = s.Codec.ToLowerInvariant() switch
+        {
+            "truehd" or "mlp" => s.CommercialName.Contains("Atmos", StringComparison.OrdinalIgnoreCase) || s.Label.Contains("Atmos", StringComparison.OrdinalIgnoreCase) ? "TrueHD Atmos" : "TrueHD",
+            "ac3" => "DD",
+            "eac3" => s.Label.Contains("Atmos", StringComparison.OrdinalIgnoreCase) ? "DD+ Atmos" : "DD+",
+            "dts" => s.Profile.Contains("MA", StringComparison.Ordinal) ? "DTS-HD MA" : s.Profile.Contains('X') ? "DTS:X" : "DTS",
+            var c when c.StartsWith("pcm", StringComparison.Ordinal) => "PCM",
+            var c => c.ToUpperInvariant(),
+        };
+        var layout = s.Channels switch
+        {
+            1 => "1.0",
+            2 => "2.0",
+            6 => "5.1",
+            8 => "7.1",
+            var n => n + " ch",
+        };
+        var lang = s.Language.Length > 0 && s.Language != "und" ? s.Language + " " : "";
+        return $"audio {k + 1} ({lang}{codec} {layout})";
+    }
+
+    private static List<string> ChannelNames(StreamInfo s)
+    {
+        var layout = s.ChannelLayout.ToLowerInvariant();
+        string[] names = layout switch
+        {
+            "mono" => ["C"],
+            "stereo" => ["L", "R"],
+            var l when l.StartsWith("5.1", StringComparison.Ordinal) => ["L", "R", "C", "LFE", "Ls", "Rs"],
+            var l when l.StartsWith("7.1", StringComparison.Ordinal) => ["L", "R", "C", "LFE", "Lb", "Rb", "Ls", "Rs"],
+            _ => [],
+        };
+        return names.Length == s.Channels ? [.. names] : [];
+    }
+
+    private static string Tail(string text, int lines = 8) =>
+        string.Join(Environment.NewLine, text.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0 && !l.Contains("[Parsed_showinfo", StringComparison.Ordinal)).TakeLast(lines));
+
+    private static string? CacheKey(MediaTitle title, List<int> tracks)
+    {
+        if (!ResultsCache.Shared.Enabled || title.Segments.Count == 0)
+            return null;
+        var parts = new List<string> { CacheKind, "1", ResultsCache.BuildOf(typeof(GlitchScanner)), title.Name, title.Ivtc ? "ivtc" : "", InputBuilder.S(title.Duration), string.Join(",", tracks) };
+        foreach (var seg in title.Segments)
+        {
+            if (ResultsCache.TryFileIdentity(seg.Url) is not { } id)
+                return null;
+            parts.Add(id + "|" + InputBuilder.S(seg.InPoint ?? -1) + "|" + InputBuilder.S(seg.OutPoint ?? -1));
+        }
+        return ResultsCache.Key([.. parts]);
+    }
+
+    [GeneratedRegex(@"pts_time:\s*(-?[\d.]+)")]
+    private static partial Regex PtsRegex();
+
+    [GeneratedRegex(@"^\[(?<mod>[^\]@]+?)(?: @ [0-9a-fA-Fx]+)?\] \[(?<lvl>[a-z]+)\] (?<msg>.*)$")]
+    private static partial Regex LogRegex();
+
+    [GeneratedRegex(@"^([va])ist#\d+:(\d+)")]
+    private static partial Regex StreamModuleRegex();
+
+    /// <summary>Feeds ffmpeg's raw 64×36 frames into <see cref="FrameData"/> as they arrive.</summary>
+    private sealed class FrameSink(FrameData data) : Stream
+    {
+        private readonly byte[] _frame = new byte[FrameData.FrameBytes];
+        private int _fill;
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            while (buffer.Length > 0)
+            {
+                var k = Math.Min(buffer.Length, _frame.Length - _fill);
+                buffer[..k].CopyTo(_frame.AsSpan(_fill));
+                _fill += k;
+                buffer = buffer[k..];
+                if (_fill == _frame.Length)
+                {
+                    data.Add(_frame);
+                    _fill = 0;
+                }
+            }
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            Write(buffer.AsSpan(offset, count));
+            return Task.CompletedTask;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}
+
+[JsonSerializable(typeof(GlitchReport))]
+internal sealed partial class GlitchJson : JsonSerializerContext;

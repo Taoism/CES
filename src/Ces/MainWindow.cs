@@ -52,9 +52,11 @@ public sealed partial class MainWindow : Window
     private readonly ContentControl _modeHost = new();
     private readonly ToggleButton _spotToggle = new() { Content = "Spot", Classes = { "seg" } };
     private readonly ToggleButton _compareToggle = new() { Content = "Compare", Classes = { "seg" } };
+    private readonly ToggleButton _analyseToggle = new() { Content = "Analyse", Classes = { "seg" } };
     private readonly TextBlock _modeHint = new() { Classes = { "muted" }, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
     private readonly MenuItem _viewSpot = new() { Header = "_Spot", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D1, KeyModifiers.Control) };
     private readonly MenuItem _viewCompare = new() { Header = "_Compare", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D2, KeyModifiers.Control) };
+    private readonly MenuItem _viewAnalyse = new() { Header = "_Analyse", ToggleType = MenuItemToggleType.Radio, GroupName = "mode", InputGesture = new KeyGesture(Key.D3, KeyModifiers.Control) };
     private readonly TextBlock _spotStatus = new() { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Controls.JobArea _spotJob = new();
     private Control _compareStatusRow = null!;
@@ -64,7 +66,17 @@ public sealed partial class MainWindow : Window
     private bool _compareTreeRevealed;
     private readonly SpotView _spot;
     private Control _compareView = null!;
-    private bool _spotMode;
+    private Control _analyseView = null!;
+    private enum AppMode
+    {
+        Spot,
+        Compare,
+        Analyse,
+    }
+
+    private AppMode _mode = AppMode.Compare;
+    private bool _spotMode => _mode == AppMode.Spot;
+    private bool _analyseMode => _mode == AppMode.Analyse;
 
     public MainWindow(AppSettings settings, string[] args)
     {
@@ -110,6 +122,8 @@ public sealed partial class MainWindow : Window
                 await OpenSavedAsync(saved);
             else if (_spotMode)
                 _spot.Open(paths, append: !(paths.Count == 1 && Directory.Exists(paths[0])));
+            else if (_analyseMode)
+                await OpenAnalyseSourceAsync(paths[0]);
             else
                 await AddPathsAsync(paths);
         });
@@ -142,7 +156,7 @@ public sealed partial class MainWindow : Window
                     Header = "_File",
                     Items =
                     {
-                        MenuItemFor("_Open…", () => _spotMode ? _spot.OpenFolderAsync() : AddFilesAsync(), new KeyGesture(Key.O, KeyModifiers.Control)),
+                        MenuItemFor("_Open…", () => _spotMode ? _spot.OpenFolderAsync() : _analyseMode ? AnalyseOpenFileAsync() : AddFilesAsync(), new KeyGesture(Key.O, KeyModifiers.Control)),
                         MenuItemFor("Open saved _results…", OpenSavedAsync, new KeyGesture(Key.L, KeyModifiers.Control)),
                         MenuItemFor("Open exported re_port…", OpenReportAsync),
                         (_recentMenu = new MenuItem { Header = "_Recent" }),
@@ -188,11 +202,27 @@ public sealed partial class MainWindow : Window
                 },
                 new MenuItem
                 {
+                    Header = "_Analyse",
+                    Items =
+                    {
+                        InAnalyse("_Open file…", AnalyseOpenFileAsync),
+                        InAnalyse("Open _disc folder…", AnalyseOpenFolderAsync),
+                        new Separator(),
+                        InAnalyse("Check _whole title", () => RunGlitchScanAsync(null)),
+                        InAnalyse("Check around the _time typed", CheckTypedTimeAsync),
+                        new Separator(),
+                        InAnalyse("_Copy results", CopyAnalyseAsync),
+                        InAnalyse("_Save results as text…", SaveAnalyseAsync),
+                    },
+                },
+                new MenuItem
+                {
                     Header = "_View",
                     Items =
                     {
                         _viewSpot,
                         _viewCompare,
+                        _viewAnalyse,
                     },
                 },
                 new MenuItem
@@ -207,8 +237,9 @@ public sealed partial class MainWindow : Window
             },
         };
         DockPanel.SetDock(menu, Dock.Top);
-        _viewSpot.Click += (_, _) => SetMode(true);
-        _viewCompare.Click += (_, _) => SetMode(false);
+        _viewSpot.Click += (_, _) => SetMode(AppMode.Spot);
+        _viewCompare.Click += (_, _) => SetMode(AppMode.Compare);
+        _viewAnalyse.Click += (_, _) => SetMode(AppMode.Analyse);
 
         // status bar
         // status bar: message on the left, job state + Stop always on the right
@@ -338,8 +369,12 @@ public sealed partial class MainWindow : Window
         // mode switch: Spot (encoder spotting of MP3 / FLAC) or Compare (releases side by side)
         ToolTip.SetTip(_spotToggle, "Spot (Ctrl+1): which encoder made each MP3 / FLAC file, and is the stream intact");
         ToolTip.SetTip(_compareToggle, "Compare (Ctrl+2): screenshots, audio, video and quality metrics of releases side by side");
-        _spotToggle.Click += (_, _) => SetMode(true);
-        _compareToggle.Click += (_, _) => SetMode(false);
+        ToolTip.SetTip(_analyseToggle, "Analyse (Ctrl+3): check one release for playback glitches — damaged or frozen frames, decoder errors, audio dropouts — over the whole title or around a reported time");
+        _spotToggle.Click += (_, _) => SetMode(AppMode.Spot);
+        _compareToggle.Click += (_, _) => SetMode(AppMode.Compare);
+        _analyseToggle.Click += (_, _) => SetMode(AppMode.Analyse);
+        _analyseView = BuildAnalyseView();
+        KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D3, KeyModifiers.Control), Command = new SimpleCommand(() => { SetMode(AppMode.Analyse); return Task.CompletedTask; }) });
         KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D1, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(true)) });
         KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.F5), Command = new SimpleCommand(() => { if (_spotMode) _spot.Rescan(); return Task.CompletedTask; }) });
         KeyBindings.Add(new KeyBinding { Gesture = new KeyGesture(Key.D2, KeyModifiers.Control), Command = new SimpleCommand(() => ModeCommand(false)) });
@@ -348,7 +383,7 @@ public sealed partial class MainWindow : Window
             Classes = { "footer" },
             Padding = new Thickness(10, 5),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _spotToggle, _compareToggle, new Border { Width = 10 }, _modeHint } },
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _spotToggle, _compareToggle, _analyseToggle, new Border { Width = 10 }, _modeHint } },
         }.Themed(Border.BorderBrushProperty, "EdgeBrush");
         DockPanel.SetDock(modeBar, Dock.Top);
 
@@ -357,7 +392,12 @@ public sealed partial class MainWindow : Window
         dock.Children.Add(modeBar);
         dock.Children.Add(statusBar);
         dock.Children.Add(_modeHost);
-        SetMode(_settings.Mode != "Compare");
+        SetMode(_settings.Mode switch
+        {
+            "Compare" => AppMode.Compare,
+            "Analyse" => AppMode.Analyse,
+            _ => AppMode.Spot,
+        });
         return dock;
     }
 
@@ -367,33 +407,57 @@ public sealed partial class MainWindow : Window
         return Task.CompletedTask;
     }
 
-    private void SetMode(bool spot)
+    private void SetMode(bool spot) => SetMode(spot ? AppMode.Spot : AppMode.Compare);
+
+    /// <summary>Width of the left pane of the mode on screen.</summary>
+    private double SidebarNow => _mode switch
+    {
+        AppMode.Spot => _spot.SidebarWidth,
+        AppMode.Analyse => _anBody.ColumnDefinitions[0].ActualWidth,
+        _ => _compareBody.ColumnDefinitions[0].ActualWidth,
+    };
+
+    private void SetMode(AppMode mode)
     {
         // the left pane keeps its width when switching
         if (_modeHost.Content != null)
         {
-            var width = _spotMode ? _spot.SidebarWidth : _compareBody.ColumnDefinitions[0].ActualWidth;
+            var width = SidebarNow;
             if (width > 0)
             {
                 _settings.SidebarWidth = width;
                 _spot.SidebarWidth = width;
                 _compareBody.ColumnDefinitions[0].Width = new GridLength(width);
+                _anBody.ColumnDefinitions[0].Width = new GridLength(width);
             }
         }
-        _spotMode = spot;
-        _settings.Mode = spot ? "Spot" : "Compare";
+        _mode = mode;
+        var spot = mode == AppMode.Spot;
+        _settings.Mode = mode.ToString();
         _spotToggle.IsChecked = spot;
-        _compareToggle.IsChecked = !spot;
-        _modeHost.Content = spot ? _spot : _compareView;
+        _compareToggle.IsChecked = mode == AppMode.Compare;
+        _analyseToggle.IsChecked = mode == AppMode.Analyse;
+        _modeHost.Content = mode switch
+        {
+            AppMode.Spot => _spot,
+            AppMode.Analyse => _analyseView,
+            _ => _compareView,
+        };
         _viewSpot.IsChecked = spot;
-        _viewCompare.IsChecked = !spot;
+        _viewCompare.IsChecked = mode == AppMode.Compare;
+        _viewAnalyse.IsChecked = mode == AppMode.Analyse;
         _spotStatusRow.IsVisible = spot;
         _compareStatusRow.IsVisible = !spot;
-        _modeHint.Text = spot
-            ? "Which encoder made each MP3 / FLAC file, with which settings, and is the stream intact"
-            : "Releases side by side: screenshots, audio, video, quality metrics, remasters, subtitles";
+        _modeHint.Text = mode switch
+        {
+            AppMode.Spot => "Which encoder made each MP3 / FLAC file, with which settings, and is the stream intact",
+            AppMode.Analyse => "One release checked for playback glitches: damaged, missing or frozen frames, decoder errors, audio dropouts and clicks",
+            _ => "Releases side by side: screenshots, audio, video, quality metrics, remasters, subtitles",
+        };
         if (spot)
             _spot.EnsureStarted();
+        else if (mode == AppMode.Analyse)
+            AnalyseShown();
         else if (!_compareTreeRevealed)
         {
             // like Spot: open the tree where the last source came from
@@ -472,6 +536,14 @@ public sealed partial class MainWindow : Window
             return action();
         }, gesture);
 
+    /// <summary>An Analyse menu item: switches to Analyse mode first.</summary>
+    private MenuItem InAnalyse(string header, Func<Task> action, KeyGesture? gesture = null) =>
+        MenuItemFor(header, () =>
+        {
+            SetMode(AppMode.Analyse);
+            return action();
+        }, gesture);
+
     /// <summary>"Compare selected" in Spot mode: open those files as Compare sources.</summary>
     private async Task CompareFromSpotAsync(IReadOnlyList<string> paths)
     {
@@ -544,8 +616,8 @@ public sealed partial class MainWindow : Window
           F5               rescan
 
         Anywhere
-          Ctrl+1 / Ctrl+2  Spot / Compare mode
-          Ctrl+O           open (Spot: folder · Compare: add files)
+          Ctrl+1 / 2 / 3   Spot / Compare / Analyse mode
+          Ctrl+O           open (Spot: folder · Compare: add files · Analyse: file to check)
           Ctrl+L           open saved results (.cess spot results / .cesc comparison)
           Ctrl+S           save results (Spot: .cess · Compare: .cesc);  Ctrl+Shift+S  save as
           Ctrl+Shift+T     save the current Compare tab as text
@@ -574,7 +646,7 @@ public sealed partial class MainWindow : Window
             _spot.Open(real, append: false);
             args = [];
         }
-        else if (real.Count > 0)
+        else if (real.Count > 0 && !_analyseMode)
         {
             SetMode(false);
         }
@@ -590,7 +662,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         SetStatus($"Ready · {tools.Version}{(tools.MediaInfo == null ? " · MediaInfo not found (HDR/codec details limited)" : "")}{(tools.HasVmaf ? "" : " · no libvmaf")}");
-        if (args.Length > 0)
+        if (args.Length > 0 && _analyseMode && real.Count > 0)
+            await OpenAnalyseSourceAsync(real[0]);
+        else if (args.Length > 0)
             await AddPathsAsync(await OpenReportsAsync(args.ToList()));
         if (Environment.GetEnvironmentVariable("CES_TOUR") is { Length: > 0 } tour && _items.Count > 0)
             await RunTourAsync(tour);
@@ -599,7 +673,7 @@ public sealed partial class MainWindow : Window
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         _spot.Shutdown();
-        var sidebar = _spotMode ? _spot.SidebarWidth : _compareBody.ColumnDefinitions[0].ActualWidth;
+        var sidebar = SidebarNow;
         if (sidebar > 0)
             _settings.SidebarWidth = sidebar;
         _settings.Maximized = WindowState == WindowState.Maximized;

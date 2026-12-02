@@ -5,7 +5,7 @@ internal sealed class CliArgs
 {
     private static readonly HashSet<string> Flags =
     [
-        "titles", "verbose", "auto-sync", "curve", "full", "random", "chapters", "no-aspect", "deinterlace", "no-native",
+        "titles", "verbose", "all", "auto-sync", "curve", "full", "random", "chapters", "no-aspect", "deinterlace", "no-native",
         "all-playlists", "no-sync", "no-video", "no-audio", "no-crop", "whole", "edits", "smart", "hw", "no-cache", "slowpics", "public", "no-temporal", "bdinfo-scan", "no-bdinfo",
     ];
 

@@ -91,7 +91,10 @@ if (cli.Has("verbose"))
 if (cli.Has("hw"))
     InputBuilder.HardwareDecode = OperatingSystem.IsWindows() ? "d3d11va" : "auto";
 if (cli.Has("no-cache"))
+{
     ShotCache.Dir = null;
+    Ces.Cache.ResultsCache.Shared.MaxBytes = 0;
+}
 
 var temp = Path.Combine(Path.GetTempPath(), "ces", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
 using var cts = new CancellationTokenSource();
@@ -240,6 +243,13 @@ try
                 }
             }
             PrintCross(items, CrossFindings.Audio);
+            break;
+
+        case "analyze":
+        case "analyse":
+            Need(items, 1);
+            foreach (var it in items)
+                await AnalyzeAsync(it, tools, temp, cli, progress, cts.Token);
             break;
 
         case "metrics":
@@ -598,6 +608,54 @@ static AudioAnalysisOptions AudioOptions(CliArgs cli) => new()
     FullLength = cli.Has("full"),
     Windows = cli.Get("windows") is { } w ? int.Parse(w, CultureInfo.InvariantCulture) : 8,
 };
+
+static async Task AnalyzeAsync(CompareItem it, FfTools tools, string temp, CliArgs cli, IProgress<string> progress, CancellationToken ct)
+{
+    var opt = new GlitchScanOptions();
+    if (cli.Get("at") is { } at)
+    {
+        if (!Format.TryParseTime(at, out var t))
+            throw new ArgumentException("Bad --at " + at);
+        opt.At = t;
+    }
+    if (cli.Get("span") is { } sp && Format.TryParseTime(sp, out var span) && span > 0)
+        opt.Span = span;
+    var count = it.Title.Info?.Audio.Count() ?? 0;
+    opt.Tracks = cli.Get("track") switch
+    {
+        null or "all" => null,
+        "none" => [],
+        var t => t.Split(',').Select(x => int.Parse(x, CultureInfo.InvariantCulture) - 1).Where(x => x >= 0 && x < count).ToList(),
+    };
+    Console.WriteLine($"== {it.Name}" + (opt.At is { } a ? $" · {Format.Time(Math.Max(0, a - opt.Span))}–{Format.Time(a + opt.Span)}" : " · whole title"));
+    var scanner = new GlitchScanner(tools, temp);
+    var rep = await scanner.ScanAsync(it.Title, opt, progress, ct);
+    Console.WriteLine("   checked: " + string.Join(" · ", rep.Streams) + (rep.FromCache ? "  (from cache)" : $"  ({rep.Seconds:0} s)"));
+    PrintFindings(rep.Findings);
+    var all = cli.Has("all");
+    var shown = rep.Events.Where(e => all || e.Level > 0).ToList();
+    if (shown.Count > 0)
+        Console.WriteLine();
+    foreach (var e in shown)
+    {
+        var mark = e.Level == 2 ? "!!" : e.Level == 1 ? " !" : "  ";
+        Console.WriteLine($"  {mark} {(e.Approximate ? "≈" : " ")}{Format.Time(e.Time)}  {e.Stream,-12} {e.Kind}: {e.Text}");
+    }
+    var hidden = rep.Events.Count - shown.Count;
+    if (hidden > 0)
+        Console.WriteLine($"     ({hidden} harmless event{(hidden == 1 ? "" : "s")} hidden: --all lists them)");
+    if (cli.Get("strip") is { } dir && opt.At is { } center)
+    {
+        var strip = await scanner.FilmstripAsync(it.Title, center - 1, center + 1, 960, ct);
+        Directory.CreateDirectory(dir);
+        foreach (var f in strip)
+        {
+            var dest = Path.Combine(dir, $"{Safe(it.Name)}-{Format.Time(f.Time).Replace(':', '.')}.png");
+            File.Copy(f.Png, dest, true);
+        }
+        Console.WriteLine($"   {strip.Count} frames around {Format.Time(center)} in {dir}");
+    }
+}
 
 static IEnumerable<int> Tracks(CompareItem it, CliArgs cli)
 {

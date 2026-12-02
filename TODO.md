@@ -1,6 +1,6 @@
 # CES TODO
 
-CES = Compare + Spot modes, v0.3.8 (2026-11-21).
+CES = Compare + Spot + Analyse modes, v0.3.8 (2026-11-21).
 
 Done: whole-title sync, PAL speed, edits, sessions, ranking, difference/flicker, detailed shots (2026-11-15);
 artefacts (grain/banding/halos/chroma), audio remaster/upmix checks, HDR10+/DV metadata, subtitles (burn-in, timing),
@@ -10,6 +10,16 @@ first-frame alignment, dropped/duplicated frames, grade over time, dirt/speck an
 screenshots from synthetic sources (2026-11-16).
 
 Open:
+- [x] Analyse mode (2026-12-01): third mode next to Spot / Compare (Ctrl+3, own source + folder tree) checking one
+      release for playback glitches, whole title or around a reported time (Ces.Core/Analysis: GlitchScanner reads
+      the title once, video as 64x36 frames on stdout + each audio track over its own local TCP socket;
+      GlitchDetector: missing/repeated/frozen/odd/damaged frames, green blocks, black flashes, audio dropouts, gaps,
+      clicks; harmless look-alikes told apart: strobe, flashes, rapid cutting, edited stills, percussion clicks in
+      every track; decoder/demuxer messages merged and explained). Frame chart, change-per-second chart, filmstrip
+      of every frame +-1 s with a large preview; copy / save as text. CLI `ces analyze`. Tested on a 2:22 1080p concert
+      reported glitchy: strobe passages only, no damage.
+- [ ] Analyse: add the check to the HTML report / Compare all?; calibrate on a release with real damage (bad rip,
+      broken RAR) to confirm the damage levels
 - [x] Report export as one archive (2026-11-21): File › Export writes a .zip or .tar.gz with index.html + images,
   summary.txt (the comparison in plain words: what was compared, short answer, differences, closeness in words,
   findings explained, glossary of the words used; also on top of the HTML) and report.txt (every tab as text).
