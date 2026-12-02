@@ -697,7 +697,8 @@ public static class ToolDetectors
     // ================= interlacing =================
 
     /// <summary>Progressive / interlaced / telecined verdict from idet, and combing in a stream marked progressive.</summary>
-    public static ToolResult Interlace(PictureSamples p, string fieldOrder, double fps)
+    /// <param name="titleLength">Length of the title (0 = unknown): runs in its last tenth are taken for end credits.</param>
+    public static ToolResult Interlace(PictureSamples p, string fieldOrder, double fps, double titleLength = 0)
     {
         var r = new ToolResult();
         const string T = AnalyseTools.Interlace;
@@ -747,7 +748,8 @@ public static class ToolDetectors
                 if (k - i >= 2 && shown++ < 50)
                 {
                     var avgs = Enumerable.Range(i, k - i + 1).Select(j => p.YAvg[j]).Where(v => !float.IsNaN(v)).Order().ToList();
-                    var dark = avgs.Count > 0 && avgs[avgs.Count / 2] < 40;
+                    var credits = titleLength > 0 && p.Times[i] >= titleLength * 0.9 && p.Times[k] - p.Times[i] < 60;
+                    var dark = credits || (avgs.Count > 0 && avgs[avgs.Count / 2] < 40);
                     r.Events.Add(new GlitchEvent
                     {
                         Time = p.Times[i],
@@ -756,7 +758,7 @@ public static class ToolDetectors
                         Kind = "Combing",
                         Level = flagged == "progressive" && !dark ? 1 : 0,
                         Text = dark
-                            ? $"frames that look interlaced to the detector ({k - i + 1} samples in a row) in a dark picture: usually sharp scrolling text (credits) or fine lines, not real interlacing — look at the frames to be sure"
+                            ? $"frames that look interlaced to the detector ({k - i + 1} samples in a row) {(credits ? "in the end credits" : "in a dark picture")}: usually sharp scrolling text (credits) or fine lines, not real interlacing — look at the frames to be sure"
                             : $"interlaced frames in a mostly progressive picture ({k - i + 1} samples in a row): comb-like lines on moving edges unless the player deinterlaces",
                     });
                 }

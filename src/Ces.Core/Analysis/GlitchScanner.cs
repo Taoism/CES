@@ -235,7 +235,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
                 results.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "Video", Level = 2, Text = $"the video stops at {Format.Time(videoEnd)}, {end - videoEnd:0.0} s before the end of the scanned part." });
             results.Add(ToolDetectors.Dupes(frames, fps, start, whole));
             results.Add(ToolDetectors.Picture(samples, info.Video!.Width, info.Video.Height, info.Video.ColorRange, whole));
-            results.Add(ToolDetectors.Interlace(samples, info.Video.FieldOrder, fps));
+            results.Add(ToolDetectors.Interlace(samples, info.Video.FieldOrder, fps, title.Duration));
             results.Add(ToolDetectors.Stream(packets, start, end, whole, frames));
         }
         var tracksRead = new List<(string Stream, AudioWindows A)>();

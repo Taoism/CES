@@ -184,6 +184,18 @@ public sealed class AnalyseToolTests
         Assert.Contains("credits", e.Text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void CombingInTheEndCreditsIsHarmless()
+    {
+        var p = Samples(100, i => i is >= 90 and < 95 ? ["lavfi.idet.single.current_frame=tff", "lavfi.signalstats.YAVG=70"] : ["lavfi.idet.single.current_frame=progressive", "lavfi.signalstats.YAVG=70"]);
+        p.Progressive = 2300;
+        p.Tff = 120;
+        Assert.Equal(1, Assert.Single(ToolDetectors.Interlace(p, "progressive", Fps).Events).Level);
+        var e = Assert.Single(ToolDetectors.Interlace(p, "progressive", Fps, titleLength: 200).Events); // starts at 190 s of 200
+        Assert.Equal(0, e.Level);
+        Assert.Contains("end credits", e.Text, StringComparison.Ordinal);
+    }
+
     // ---------- packets: video stream and bitrate ----------
 
     private static PacketData Packets(int seconds, Func<int, (int Size, string Flags)>? special = null)
