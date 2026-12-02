@@ -23,6 +23,11 @@ Open:
       video, Bad audio, Black & silence, Interlacing, Bitrate, all from the same single ffmpeg run (filter_complex split:
       64x36 frames + sampled full-size frames through idet/signalstats/cropdetect/blockdetect/blurdetect; framecrc of a
       video stream copy for packets). Ces.Core/Analysis/AnalyseData.cs, AnalyseDetectors.cs, AnalyseReportText.cs.
+- [x] Faster whole-title Analyse (2026-12-01, user: "is there anyway to increase checking a whole title" → "install the gpu
+      options"): measured the ffmpeg run is bound by its single filter thread + CPU decoding; whole titles >= 10 min now
+      read as 2 parts at once (1 s overlap, cut + joined: FrameData/AudioWindows/PictureSamples/PacketData append),
+      picture samples every 2 s; GPU (fast) / --gpu = -hwaccel (d3d11va/auto) + 3 parts. GPU decoders report no decode
+      errors (tested: 108 vs 0 on a damaged stream) — said in the report and tooltip.
 - [ ] Analyse: add the check to the HTML report / Compare all?; calibrate on a release with real damage (bad rip,
       broken RAR) to confirm the damage levels
 - [x] Report export as one archive (2026-11-21): File › Export writes a .zip or .tar.gz with index.html + images,

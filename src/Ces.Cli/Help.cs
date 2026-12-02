@@ -56,6 +56,8 @@ internal static class Help
                       --at T           check only around T (e.g. 1:46:09)   --span S  seconds each side (default 10)
                       --track N[,N]|all|none   audio tracks (default all)   --strip DIR  frames around --at as PNGs
                       --tool ID[,ID]   only these tools' sections   --all  also list harmless events (flashes, strobe)
+                      --gpu            decode on the GPU: about 2x faster, but decoder errors are not seen
+                    Whole titles of 10 min or more are read as 2 parts at once (3 with --gpu).
           metrics   PSNR / SSIM / VMAF / XPSNR of each source against the first
                       --metrics psnr,ssim,vmaf,xpsnr   --start T   --length T (default 60 s, middle)
                       --subsample N    every N-th frame   --no-crop  no automatic reference crop

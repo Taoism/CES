@@ -112,6 +112,34 @@ public sealed class PictureSamples
 
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
+    /// <summary>Appends the samples of <paramref name="src"/> taken from <paramref name="from"/> up to (not including) <paramref name="to"/> title seconds, and adds its idet counts.</summary>
+    public void AppendRange(PictureSamples src, double from, double to)
+    {
+        for (var i = 0; i < src.Count; i++)
+        {
+            if (src.Times[i] < from || src.Times[i] >= to)
+                continue;
+            Times.Add(src.Times[i]);
+            YMin.Add(src.YMin[i]);
+            YLow.Add(src.YLow[i]);
+            YAvg.Add(src.YAvg[i]);
+            YHigh.Add(src.YHigh[i]);
+            YMax.Add(src.YMax[i]);
+            Sat.Add(src.Sat[i]);
+            Block.Add(src.Block[i]);
+            Blur.Add(src.Blur[i]);
+            Crop.Add(src.Crop[i]);
+            Field.Add(src.Field[i]);
+        }
+        Progressive += src.Progressive;
+        Tff += src.Tff;
+        Bff += src.Bff;
+        Undetermined += src.Undetermined;
+        RepeatedTop += src.RepeatedTop;
+        RepeatedBottom += src.RepeatedBottom;
+        RepeatedNeither += src.RepeatedNeither;
+    }
+
     /// <summary>
     /// One line of ffmpeg's metadata print (without the log prefix): "frame:12 pts:… pts_time:4.5" starts a sample,
     /// "lavfi.key=value" fills it. <paramref name="toTitle"/> turns the filter's pts_time into title time.
@@ -225,6 +253,26 @@ public sealed class PacketData
     public List<bool> Key { get; } = [];
     public List<bool> Corrupt { get; } = [];
     public int Count => Size.Count;
+
+    /// <summary>
+    /// Appends the packets of <paramref name="src"/> decoded from <paramref name="from"/> up to (not including)
+    /// <paramref name="to"/> title seconds. Cut by decode time, not presentation time: with B-frames a packet shown just
+    /// before the cut can be decoded after one shown just after it, and a presentation-time cut would put the joined
+    /// decode timestamps out of order (a false "jumps back" at every seam).
+    /// </summary>
+    public void AppendRange(PacketData src, double from, double to)
+    {
+        for (var i = 0; i < src.Count; i++)
+        {
+            if (src.Dts[i] < from || src.Dts[i] >= to)
+                continue;
+            Dts.Add(src.Dts[i]);
+            Pts.Add(src.Pts[i]);
+            Size.Add(src.Size[i]);
+            Key.Add(src.Key[i]);
+            Corrupt.Add(src.Corrupt[i]);
+        }
+    }
 
     private double _tb = 0.001;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;

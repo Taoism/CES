@@ -45,6 +45,9 @@ public sealed class AppSettings
     /// <summary>Hardware video decoding (D3D11VA on Windows); off by default — slower than software on fast CPUs.</summary>
     public bool HardwareDecode { get; set; }
 
+    /// <summary>Analyse: decode the video on the GPU for whole-title checks (faster; decoder errors are not seen).</summary>
+    public bool AnalyseGpu { get; set; }
+
     public int ShotCacheGb { get; set; } = 2;
 
     /// <summary>Analysis results kept for files seen before (Spot and Compare), in MB; 0 = off.</summary>

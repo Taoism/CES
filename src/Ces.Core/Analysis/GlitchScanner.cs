@@ -19,6 +19,12 @@ public sealed class GlitchScanOptions
 
     /// <summary>Audio tracks to check (indexes among the title's audio streams); null = all, empty = none.</summary>
     public List<int>? Tracks { get; set; }
+
+    /// <summary>
+    /// Decode the video on the GPU (about twice as fast for a whole title). GPU decoders hide damaged picture data
+    /// without reporting it, so decoder errors are not seen; damage that shows in the picture still is.
+    /// </summary>
+    public bool Gpu { get; set; }
 }
 
 /// <summary>What a glitch scan found in one title (or in a stretch of it).</summary>
@@ -27,6 +33,10 @@ public sealed class GlitchReport
     public double Start { get; set; }
     public double End { get; set; }
     public bool Whole { get; set; }
+
+    /// <summary>The video was decoded on the GPU: decoder errors were not checked.</summary>
+    public bool Gpu { get; set; }
+
     public double Fps { get; set; }
     public int Frames { get; set; }
     public List<string> Streams { get; set; } = [];
@@ -56,7 +66,7 @@ public sealed class GlitchReport
 
     /// <summary>One line for status bars and cards.</summary>
     public string Verdict =>
-        Suspicious > 0 ? $"{Suspicious} place{(Suspicious == 1 ? "" : "s")} that look like damage" + (Notable > 0 ? $", {Notable} to look at" : "")
+        Suspicious > 0 ? $"{Suspicious} place{(Suspicious == 1 ? " that looks" : "s that look")} like damage" + (Notable > 0 ? $", {Notable} to look at" : "")
         : Notable > 0 ? $"no damage found; {Notable} place{(Notable == 1 ? "" : "s")} to look at"
         : "no damage found";
 }
@@ -85,7 +95,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         var end = whole ? title.Duration : Math.Min(title.Duration > 0 ? title.Duration : double.MaxValue, opt.At!.Value + opt.Span);
         double? length = whole ? null : end - start;
 
-        var key = whole ? CacheKey(title, tracks) : null;
+        var key = whole ? CacheKey(title, tracks, opt.Gpu) : null;
         if (key != null && ResultsCache.Shared.Get(CacheKind, key, GlitchJson.Default.GlitchReport) is { } hit)
         {
             hit.FromCache = true;
@@ -95,133 +105,84 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var fps = InputBuilder.FrameRate(title);
         var hasVideo = info.Video != null && !title.IsStill;
-        var input = InputBuilder.Input(title, start, length, tempDir);
-        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "level+info", "-nostats", "-err_detect", "crccheck+bitstream" };
-        args.AddRange(InputBuilder.WithoutHwaccel(input.Args));
-
-        var frames = new FrameData();
-        var samples = new PictureSamples();
-        var packets = new PacketData();
-        Directory.CreateDirectory(tempDir);
-        var packetFile = Path.Combine(tempDir, "packets-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
-        await using var videoSink = new FrameSink(frames);
-        if (hasVideo)
-        {
-            // one decode, two branches: every frame at 64x36 (playback check, duped frames, black) and sampled frames at
-            // full size (picture: levels, blocking, blur, bars); idet sees every frame for interlacing
-            var every = whole ? Math.Max(1, (int)Math.Round(fps)) : 1;
-            var graph = $"[0:v:0]{input.TrimFilter}split=2[g][p];"
-                + $"[g]{InputBuilder.IvtcPrefix(title)}scale={FrameData.W}:{FrameData.H}:flags=area,format=yuv420p,showinfo[gout];"
-                + $"[p]idet,select='not(mod(n\\,{every}))',signalstats,cropdetect=limit=24:round=2:reset=1:skip=0,blockdetect,scale=960:-2,blurdetect,metadata=mode=print[pout]";
-            args.AddRange(["-filter_complex", graph,
-                "-map", "[gout]", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
-                "-map", "[pout]", "-fps_mode", "passthrough", "-f", "null", "-",
-                // the packets as stored (no decode): sizes, keyframes, corrupt flags, timestamps
-                "-map", "0:v:0", "-c:v", "copy", "-f", "framecrc", packetFile]);
-        }
-
-        // one listener per audio track; ffmpeg connects to each when it opens its outputs
-        var listeners = new List<(int Track, TcpListener Listener, AudioWindows Windows)>();
-        foreach (var t in tracks)
-        {
-            var s = audio[t];
-            var ch = s.Channels > 0 ? s.Channels : 2;
-            var l = new TcpListener(IPAddress.Loopback, 0);
-            l.Start();
-            var port = ((IPEndPoint)l.LocalEndpoint).Port;
-            listeners.Add((t, l, new AudioWindows { Channels = ch, Rate = s.SampleRate > 0 ? s.SampleRate : 48000, Start = start }));
-            args.AddRange(["-map", $"0:a:{t}", "-vn", "-sn", "-dn",
-                "-af", input.ATrimFilter + "aresample=async=1:min_hard_comp=0.05:first_pts=0",
-                "-ac", ch.ToString(Inv), "-ar", (s.SampleRate > 0 ? s.SampleRate : 48000).ToString(Inv),
-                "-c:a", "pcm_s16le", "-f", "s16le", $"tcp://127.0.0.1:{port}"]);
-        }
-        if (!hasVideo && listeners.Count == 0)
+        if (!hasVideo && tracks.Count == 0)
             throw new InvalidOperationException("Nothing to check: no video and no audio tracks picked.");
-
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var readers = listeners.Select(x => ReadAudioAsync(x.Listener, x.Windows, stop.Token)).ToList();
-
-        var times = new List<double>();
-        var raw = new List<GlitchEvent>();
-        var now = start;
-        var lastReport = 0L;
+        var gpu = opt.Gpu && hasVideo;
+        var parts = Parts(whole && hasVideo, start, end, gpu);
         var span = Math.Max(1, end - start);
         var label = whole ? "whole title" : $"{Format.Time(start, false)}–{Format.Time(end, false)}";
-        double ToTitle(double pts) => start - input.Skip + pts - (input.VideoTrimStart - input.Skip);
-        void OnLine(string line)
+        var checkedSoFar = new double[parts.Count];
+        var gate = new Lock();
+        var lastReport = 0L;
+        void Report(int k, double t)
         {
-            if (line.StartsWith("[Parsed_metadata", StringComparison.Ordinal) || line.StartsWith("[Parsed_idet", StringComparison.Ordinal))
-            {
-                var lm = LogRegex().Match(line);
-                if (lm.Success)
-                {
-                    if (lm.Groups["mod"].Value.StartsWith("Parsed_metadata", StringComparison.Ordinal))
-                        samples.AddLine(lm.Groups["msg"].Value.Trim(), ToTitle);
-                    else
-                        samples.AddIdetSummary(lm.Groups["msg"].Value.Trim());
-                }
+            if (progress == null)
                 return;
-            }
-            if (line.Contains("[Parsed_showinfo", StringComparison.Ordinal))
+            lock (gate)
             {
-                var m = PtsRegex().Match(line);
-                if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var pts))
-                {
-                    var t = ToTitle(pts);
-                    times.Add(t);
-                    now = t;
-                    var ms = Environment.TickCount64;
-                    if (progress != null && ms - lastReport > 400)
-                    {
-                        lastReport = ms;
-                        progress.Report($"Checking {label}: {Math.Clamp((t - start) / span, 0, 1):P0} ({Format.Time(t, false)})");
-                    }
-                }
-                return;
+                checkedSoFar[k] = Math.Clamp(t - parts[k].From, 0, parts[k].To - parts[k].From);
+                var ms = Environment.TickCount64;
+                if (ms - lastReport <= 400)
+                    return;
+                lastReport = ms;
+                var share = Math.Clamp(checkedSoFar.Sum() / span, 0, 1);
+                progress.Report(parts.Count == 1
+                    ? $"Checking {label}: {share:P0} ({Format.Time(t, false)})"
+                    : $"Checking {label}: {share:P0} ({parts.Count} parts at once{(gpu ? ", GPU" : "")})");
             }
-            if (Message(line, info, now) is { } e)
-                raw.Add(e);
         }
 
-        ProcessResult res;
-        try
-        {
-            res = await ProcessRunner.RunAsync(tools.FFmpeg, args, ct, OnLine, null, hasVideo ? videoSink : Stream.Null).ConfigureAwait(false);
-        }
-        finally
-        {
-            // ffmpeg has gone: readers end at EOF; listeners that were never connected stop waiting
-            await stop.CancelAsync().ConfigureAwait(false);
-            foreach (var x in listeners)
-                x.Listener.Stop();
-        }
-        await Task.WhenAll(readers).ConfigureAwait(false);
-        frames.Finish();
-        foreach (var x in listeners)
-            x.Windows.Finish();
-        if (hasVideo && frames.Count == 0)
-            throw new InvalidOperationException("ffmpeg read no frames:" + Environment.NewLine + Tail(res.StdErr));
-
-        if (hasVideo && File.Exists(packetFile))
+        using var partsStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        async Task<PartRead> RunPart(int k)
         {
             try
             {
-                // the stream copy starts where the input was cut: its time 0 is the cut point
-                foreach (var pl in await File.ReadAllLinesAsync(packetFile, CancellationToken.None).ConfigureAwait(false))
-                    packets.AddLine(pl, start - input.Skip);
+                var plan = new PartPlan(title, tracks, fps, hasVideo, whole, gpu, parts[k].From, parts[k].To, k, parts.Count);
+                return await ReadPartAsync(plan, t => Report(k, t), partsStop.Token).ConfigureAwait(false);
             }
-            finally
+            catch
             {
-                File.Delete(packetFile);
+                // one part failed: stop the others
+                await partsStop.CancelAsync().ConfigureAwait(false);
+                throw;
             }
         }
+        var reads = await Task.WhenAll(Enumerable.Range(0, parts.Count).Select(RunPart)).ConfigureAwait(false);
 
-        var rep = new GlitchReport { Start = start, End = end, Whole = whole, Fps = fps, Frames = frames.Count, PictureSamples = samples.Count };
+        // join the parts at their cut points
+        var frames = new FrameData();
+        var samples = new PictureSamples();
+        var packets = new PacketData();
+        var raw = new List<GlitchEvent>();
+        foreach (var r in reads)
+        {
+            var i0 = 0;
+            while (i0 < r.Frames.Count && r.Frames.Times[i0] < r.KeepFrom)
+                i0++;
+            var i1 = i0;
+            while (i1 < r.Frames.Count && r.Frames.Times[i1] < r.KeepTo)
+                i1++;
+            frames.AppendRange(r.Frames, i0, i1);
+            samples.AppendRange(r.Samples, r.KeepFrom, r.KeepTo);
+            packets.AppendRange(r.Packets, r.KeepFrom, r.KeepTo);
+            raw.AddRange(r.Raw.Where(e => e.Time >= r.KeepFrom && e.Time < r.KeepTo));
+        }
+        var audioRead = new List<(int Track, AudioWindows W)>();
+        foreach (var t in tracks)
+        {
+            var w = reads[0].Audio.First(x => x.Track == t).W;
+            foreach (var r in reads.Skip(1))
+                w.Append(r.Audio.First(x => x.Track == t).W);
+            audioRead.Add((t, w));
+        }
+        var failed = reads.Select(r => r.Result).FirstOrDefault(r => !r.Ok);
+        if (hasVideo && frames.Count == 0)
+            throw new InvalidOperationException("ffmpeg read no frames:" + Environment.NewLine + Tail((failed ?? reads[0].Result).StdErr));
+
+        var rep = new GlitchReport { Start = start, End = end, Whole = whole, Gpu = gpu, Fps = fps, Frames = frames.Count, PictureSamples = samples.Count };
         var results = new ToolResult();
-        for (var i = 0; i < Math.Min(frames.Count, times.Count); i++)
-            frames.Times.Add(times[i]);
-        if (frames.Times.Count < frames.Count)
-            frames.Times.Clear(); // log lines lost: fall back to frame counting
+        if (gpu)
+            results.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "GPU decoding", Level = 0, Text = "fast check — the video was decoded on the GPU. GPU decoders hide damaged picture data without reporting it, so decoder errors are not listed; damage that shows in the picture (green blocks, odd, frozen or missing frames) is still found. Check again without GPU to be sure." });
         if (hasVideo)
         {
             rep.Streams.Add("video: " + (info.Video!.CodecDisplay.Length > 0 ? info.Video.CodecDisplay : info.Video.Codec));
@@ -239,7 +200,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
             results.Add(ToolDetectors.Stream(packets, start, end, whole, frames));
         }
         var tracksRead = new List<(string Stream, AudioWindows A)>();
-        foreach (var (t, _, w) in listeners)
+        foreach (var (t, w) in audioRead)
         {
             var name = AudioName(audio, t);
             rep.Streams.Add(name);
@@ -261,13 +222,189 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
         rep.Findings.AddRange(results.Findings);
         rep.Charts.AddRange(results.Charts);
         rep.Tables.AddRange(results.Tables);
-        if (!res.Ok && !ct.IsCancellationRequested)
-            rep.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "ffmpeg", Level = 2, Text = $"ffmpeg stopped with an error (exit code {res.ExitCode}): {Tail(res.StdErr, 3)}" });
+        if (failed != null && !ct.IsCancellationRequested)
+            rep.Findings.Add(new ToolFinding { Tool = AnalyseTools.Video, Area = "ffmpeg", Level = 2, Text = $"ffmpeg stopped with an error (exit code {failed.ExitCode}): {Tail(failed.StdErr, 3)}" });
         rep.Findings.Insert(0, Summary(rep));
         rep.Seconds = sw.Elapsed.TotalSeconds;
-        if (key != null && res.Ok)
+        if (key != null && failed == null)
             ResultsCache.Shared.Put(CacheKind, key, rep, GlitchJson.Default.GlitchReport);
         return rep;
+    }
+
+    /// <summary>Seconds each part reads past its cut point (both ways), so frames at the cut have their real neighbours.</summary>
+    private const double PartOverlap = 1;
+
+    /// <summary>Whole titles sample a full-size frame for the picture tools every this many seconds.</summary>
+    private const double WholeSampleSeconds = 2;
+
+    /// <summary>Whole titles at least this long are read in parts at the same time.</summary>
+    private const double MinSplitSeconds = 600;
+
+    private static string GpuDecoder => InputBuilder.HardwareDecode ?? (OperatingSystem.IsWindows() ? "d3d11va" : "auto");
+
+    /// <summary>
+    /// The stretches read at the same time: a whole title of 10 minutes or more in 2 parts — 3 with GPU decoding, which
+    /// leaves the CPU to the filters — and anything else in one.
+    /// </summary>
+    internal static List<(double From, double To)> Parts(bool split, double start, double end, bool gpu)
+    {
+        var n = split && end - start >= MinSplitSeconds ? (gpu ? 3 : 2) : 1;
+        var list = new List<(double From, double To)>(n);
+        for (var k = 0; k < n; k++)
+        {
+            var from = k == 0 ? start : Math.Round(start + (end - start) * k / n);
+            var to = k == n - 1 ? end : Math.Round(start + (end - start) * (k + 1) / n);
+            list.Add((from, to));
+        }
+        return list;
+    }
+
+    private sealed record PartPlan(MediaTitle Title, List<int> Tracks, double Fps, bool HasVideo, bool Whole, bool Gpu, double From, double To, int Index, int Count);
+
+    /// <summary>What one ffmpeg run read; only <see cref="KeepFrom"/> … <see cref="KeepTo"/> belongs to this part.</summary>
+    private sealed class PartRead
+    {
+        public FrameData Frames { get; } = new();
+        public PictureSamples Samples { get; } = new();
+        public PacketData Packets { get; } = new();
+        public List<GlitchEvent> Raw { get; } = [];
+        public List<(int Track, AudioWindows W)> Audio { get; } = [];
+        public ProcessResult Result { get; set; } = new(0, [], "");
+        public double KeepFrom { get; init; } = double.NegativeInfinity;
+        public double KeepTo { get; init; } = double.PositiveInfinity;
+    }
+
+    /// <summary>
+    /// One ffmpeg run over a part: every frame at 64×36 on stdout, sampled frames at full size through the picture
+    /// filters, the packets as stored, and each audio track over its own local TCP connection (the file is read once).
+    /// </summary>
+    private async Task<PartRead> ReadPartAsync(PartPlan p, Action<double> report, CancellationToken ct)
+    {
+        var title = p.Title;
+        var info = title.Info!;
+        var audio = info.Audio.ToList();
+        var split = p.Count > 1;
+        var first = p.Index == 0;
+        var last = p.Index == p.Count - 1;
+        // video overlaps the next part a little and is cut by time afterwards; audio is cut exactly here
+        var readFrom = split && !first ? Math.Max(0, p.From - PartOverlap) : p.From;
+        double? readLength = split ? (last ? null : p.To + PartOverlap - readFrom) : (p.Whole ? null : p.To - p.From);
+        var input = InputBuilder.Input(title, readFrom, readLength, tempDir);
+        var args = new List<string> { "-hide_banner", "-nostdin", "-loglevel", "level+info", "-nostats", "-err_detect", "crccheck+bitstream" };
+        if (p.Gpu)
+            args.AddRange(["-hwaccel", GpuDecoder]);
+        args.AddRange(InputBuilder.WithoutHwaccel(input.Args));
+
+        var part = new PartRead { KeepFrom = split && !first ? p.From : double.NegativeInfinity, KeepTo = split && !last ? p.To : double.PositiveInfinity };
+        Directory.CreateDirectory(tempDir);
+        var packetFile = Path.Combine(tempDir, "packets-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+        await using var videoSink = new FrameSink(part.Frames);
+        if (p.HasVideo)
+        {
+            // one decode, two branches: every frame at 64x36 (playback check, duped frames, black) and sampled frames at
+            // full size (picture: levels, blocking, blur, bars); idet sees every frame for interlacing
+            var every = p.Whole ? Math.Max(1, (int)Math.Round(p.Fps * WholeSampleSeconds)) : 1;
+            var graph = $"[0:v:0]{input.TrimFilter}split=2[g][p];"
+                + $"[g]{InputBuilder.IvtcPrefix(title)}scale={FrameData.W}:{FrameData.H}:flags=area,format=yuv420p,showinfo[gout];"
+                + $"[p]idet,select='not(mod(n\\,{every}))',signalstats,cropdetect=limit=24:round=2:reset=1:skip=0,blockdetect,scale=960:-2,blurdetect,metadata=mode=print[pout]";
+            args.AddRange(["-filter_complex", graph,
+                "-map", "[gout]", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+                "-map", "[pout]", "-fps_mode", "passthrough", "-f", "null", "-",
+                // the packets as stored (no decode): sizes, keyframes, corrupt flags, timestamps
+                "-map", "0:v:0", "-c:v", "copy", "-f", "framecrc", packetFile]);
+        }
+
+        // one listener per audio track; ffmpeg connects to each when it opens its outputs
+        var listeners = new List<(int Track, TcpListener Listener, AudioWindows Windows)>();
+        foreach (var t in p.Tracks)
+        {
+            var s = audio[t];
+            var ch = s.Channels > 0 ? s.Channels : 2;
+            var rate = s.SampleRate > 0 ? s.SampleRate : 48000;
+            var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            listeners.Add((t, l, new AudioWindows { Channels = ch, Rate = rate, Start = p.From }));
+            var cut = split ? $"atrim=start={InputBuilder.S(p.From - readFrom)}" + (last ? "" : $":end={InputBuilder.S(p.To - readFrom)}") + ",asetpts=PTS-STARTPTS," : "";
+            args.AddRange(["-map", $"0:a:{t}", "-vn", "-sn", "-dn",
+                "-af", input.ATrimFilter + cut + "aresample=async=1:min_hard_comp=0.05:first_pts=0",
+                "-ac", ch.ToString(Inv), "-ar", rate.ToString(Inv),
+                "-c:a", "pcm_s16le", "-f", "s16le", $"tcp://127.0.0.1:{port}"]);
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var readers = listeners.Select(x => ReadAudioAsync(x.Listener, x.Windows, stop.Token)).ToList();
+
+        var times = new List<double>();
+        var now = readFrom;
+        double ToTitle(double pts) => readFrom - input.Skip + pts - (input.VideoTrimStart - input.Skip);
+        void OnLine(string line)
+        {
+            if (line.StartsWith("[Parsed_metadata", StringComparison.Ordinal) || line.StartsWith("[Parsed_idet", StringComparison.Ordinal))
+            {
+                var lm = LogRegex().Match(line);
+                if (lm.Success)
+                {
+                    if (lm.Groups["mod"].Value.StartsWith("Parsed_metadata", StringComparison.Ordinal))
+                        part.Samples.AddLine(lm.Groups["msg"].Value.Trim(), ToTitle);
+                    else
+                        part.Samples.AddIdetSummary(lm.Groups["msg"].Value.Trim());
+                }
+                return;
+            }
+            if (line.Contains("[Parsed_showinfo", StringComparison.Ordinal))
+            {
+                var m = PtsRegex().Match(line);
+                if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, Inv, out var pts))
+                {
+                    var t = ToTitle(pts);
+                    times.Add(t);
+                    now = t;
+                    report(t);
+                }
+                return;
+            }
+            if (Message(line, info, now) is { } e)
+                part.Raw.Add(e);
+        }
+
+        try
+        {
+            part.Result = await ProcessRunner.RunAsync(tools.FFmpeg, args, ct, OnLine, null, p.HasVideo ? videoSink : Stream.Null).ConfigureAwait(false);
+        }
+        finally
+        {
+            // ffmpeg has gone: readers end at EOF; listeners that were never connected stop waiting
+            await stop.CancelAsync().ConfigureAwait(false);
+            foreach (var x in listeners)
+                x.Listener.Stop();
+        }
+        await Task.WhenAll(readers).ConfigureAwait(false);
+        part.Frames.Finish();
+        foreach (var x in listeners)
+        {
+            x.Windows.Finish();
+            part.Audio.Add((x.Track, x.Windows));
+        }
+        // frame times from the log; if lines were lost, estimated from the frame rate
+        var exact = times.Count >= part.Frames.Count;
+        for (var i = 0; i < part.Frames.Count; i++)
+            part.Frames.Times.Add(exact ? times[i] : readFrom + i / Math.Max(1, p.Fps));
+
+        if (p.HasVideo && File.Exists(packetFile))
+        {
+            try
+            {
+                // the stream copy starts where the input was cut: its time 0 is the cut point
+                foreach (var pl in await File.ReadAllLinesAsync(packetFile, CancellationToken.None).ConfigureAwait(false))
+                    part.Packets.AddLine(pl, readFrom - input.Skip);
+            }
+            finally
+            {
+                File.Delete(packetFile);
+            }
+        }
+        return part;
     }
 
     /// <summary>Every frame from <paramref name="from"/> to <paramref name="to"/> (title seconds) as PNGs <paramref name="width"/> wide.</summary>
@@ -350,7 +487,7 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
     {
         var parts = new List<string> { $"{rep.Frames} frames" };
         var errors = rep.Events.Where(e => e.Kind == "Decode error").Sum(e => e.Count);
-        parts.Add(errors == 0 ? "no decode errors" : $"{errors} decode error{(errors == 1 ? "" : "s")}");
+        parts.Add(rep.Gpu && errors == 0 ? "decode errors not checked (GPU)" : errors == 0 ? "no decode errors" : $"{errors} decode error{(errors == 1 ? "" : "s")}");
         var explained = rep.Events.Count(e => e.Level == 0);
         if (explained > 0)
             parts.Add($"{explained} harmless (flashes, strobe)");
@@ -483,11 +620,11 @@ public sealed partial class GlitchScanner(FfTools tools, string tempDir)
     private static string Tail(string text, int lines = 8) =>
         string.Join(Environment.NewLine, text.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0 && !l.Contains("[Parsed_showinfo", StringComparison.Ordinal)).TakeLast(lines));
 
-    private static string? CacheKey(MediaTitle title, List<int> tracks)
+    private static string? CacheKey(MediaTitle title, List<int> tracks, bool gpu)
     {
         if (!ResultsCache.Shared.Enabled || title.Segments.Count == 0)
             return null;
-        var parts = new List<string> { CacheKind, "2", ResultsCache.BuildOf(typeof(GlitchScanner)), title.Name, title.Ivtc ? "ivtc" : "", InputBuilder.S(title.Duration), string.Join(",", tracks) };
+        var parts = new List<string> { CacheKind, "3", ResultsCache.BuildOf(typeof(GlitchScanner)), title.Name, title.Ivtc ? "ivtc" : "", InputBuilder.S(title.Duration), string.Join(",", tracks), gpu ? "gpu" : "" };
         foreach (var seg in title.Segments)
         {
             if (ResultsCache.TryFileIdentity(seg.Url) is not { } id)

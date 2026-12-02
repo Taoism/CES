@@ -148,6 +148,28 @@ public sealed class FrameData
         _prev = y;
     }
 
+    /// <summary>
+    /// Appends frames <paramref name="from"/> … <paramref name="to"/> (exclusive) of <paramref name="src"/>, whose stats
+    /// were computed with their real neighbours (a part read with some overlap and cut here).
+    /// </summary>
+    public void AppendRange(FrameData src, int from, int to)
+    {
+        var n = to - from;
+        if (n <= 0)
+            return;
+        if (src.Times.Count >= to)
+            Times.AddRange(src.Times.GetRange(from, n));
+        Mean.AddRange(src.Mean.GetRange(from, n));
+        Std.AddRange(src.Std.GetRange(from, n));
+        Diff.AddRange(src.Diff.GetRange(from, n));
+        Skip.AddRange(src.Skip.GetRange(from, n));
+        Green.AddRange(src.Green.GetRange(from, n));
+        Blend.AddRange(src.Blend.GetRange(from, n));
+        BandDiff.AddRange(src.BandDiff.GetRange(from * Bands, n * Bands));
+        BandSkip.AddRange(src.BandSkip.GetRange(from * Bands, n * Bands));
+        BandMean.AddRange(src.BandMean.GetRange(from * Bands, n * Bands));
+    }
+
     /// <summary>Closes the stats: the last frame has no next frame.</summary>
     public void Finish()
     {
@@ -328,6 +350,37 @@ public sealed class AudioWindows
     {
         if (_inWindow > 0)
             Flush();
+    }
+
+    /// <summary>Adds the windows and whole-track sums of <paramref name="next"/>, the stretch right after this one (both finished).</summary>
+    public void Append(AudioWindows next)
+    {
+        if (next.Channels != Channels)
+            throw new ArgumentException("Different channel count.", nameof(next));
+        RmsDb.AddRange(next.RmsDb);
+        MaxJump.AddRange(next.MaxJump);
+        JumpRms.AddRange(next.JumpRms);
+        Zero.AddRange(next.Zero);
+        if (next.ChannelSum.Length == Channels)
+        {
+            if (ChannelSum.Length != Channels)
+            {
+                ChannelSum = new double[Channels];
+                ChannelSq = new double[Channels];
+                ChannelPeak = new int[Channels];
+                Cross = new double[Channels * Channels];
+            }
+            for (var c = 0; c < Channels; c++)
+            {
+                ChannelSum[c] += next.ChannelSum[c];
+                ChannelSq[c] += next.ChannelSq[c];
+                ChannelPeak[c] = Math.Max(ChannelPeak[c], next.ChannelPeak[c]);
+            }
+            for (var i = 0; i < Cross.Length; i++)
+                Cross[i] += next.Cross[i];
+        }
+        Samples += next.Samples;
+        ClipRuns += next.ClipRuns;
     }
 
     private void Flush()

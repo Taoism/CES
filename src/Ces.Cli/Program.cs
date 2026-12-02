@@ -611,7 +611,7 @@ static AudioAnalysisOptions AudioOptions(CliArgs cli) => new()
 
 static async Task AnalyzeAsync(CompareItem it, FfTools tools, string temp, CliArgs cli, IProgress<string> progress, CancellationToken ct)
 {
-    var opt = new GlitchScanOptions();
+    var opt = new GlitchScanOptions { Gpu = cli.Has("gpu") };
     if (cli.Get("at") is { } at)
     {
         if (!Format.TryParseTime(at, out var t))

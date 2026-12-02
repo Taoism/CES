@@ -197,7 +197,13 @@ apart from damage. Clicking a time or a chart checks the seconds there; around a
 of the two seconds (flagged frames outlined), click one to see it large. Analyse › Copy results / Save results as text
 gives every tool as text. Results of whole-title checks are kept in the results cache.
 
-Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--tool dupes,audio,…] [--all]`.
+Whole titles of 10 minutes or more are read as two parts at the same time (sampling a full-size frame every 2 s),
+which makes a film about 1.4× faster than one straight read. **GPU (fast)** next to the button (`--gpu`) decodes the
+video on the graphics card and reads three parts at once — about twice as fast again on an 8-core-plus machine — but
+GPU decoders hide damaged picture data without reporting it, so decoder errors are not listed (damage that shows in
+the picture still is). Leave it off when you need to be sure.
+
+Command line: `ces analyze <source> [--at 1:46:09 [--span 10] [--strip DIR]] [--track 1,2|all|none] [--tool dupes,audio,…] [--gpu] [--all]`.
 
 ## More screenshots
 
@@ -221,7 +227,7 @@ ces sync   <reference> <other…> [--whole] [--edits]
 ces shots  <source…> [-n 6 | --at 1:02:03,… | --random | --chapters | --smart] [--subs eng] [--auto-sync] [--out DIR] [--slowpics] [--summary bbcode]
 ces video  <source…> [--points 8] [--curve]
 ces audio  <source…> [--track 1|all] [--full] [--out DIR]
-ces analyze <source> [--at T [--span 10] [--strip DIR]] [--track N,N|all|none] [--tool ID,…] [--all]
+ces analyze <source> [--at T [--span 10] [--strip DIR]] [--track N,N|all|none] [--tool ID,…] [--gpu] [--all]
 ces metrics <reference> <other…> [--metrics psnr,ssim,vmaf,xpsnr] [--start T] [--length 60]
 ces grade  <reference> <other…> [-n 8 | --at T,…] [--windows 5] [--no-temporal] [--curve]
                                                           (remaster: framing, grade, grade over time, frame checks)

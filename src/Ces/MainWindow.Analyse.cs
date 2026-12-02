@@ -37,6 +37,7 @@ public sealed partial class MainWindow
     private readonly TextBox _glAt = new() { PlaceholderText = "e.g. 1:46:09", Width = 120 };
     private readonly NumericUpDown _glSpan = new() { Minimum = 1, Maximum = 300, Value = 10, FormatString = "0", Width = 110 };
     private readonly CheckBox _glHarmless = new() { Content = "Show harmless", IsChecked = true };
+    private readonly CheckBox _glGpu = new() { Content = "GPU (fast)" };
     private readonly TabControl _anTabs = new() { Margin = new Thickness(0, 6, 0, 0) };
     private readonly Dictionary<string, StackPanel> _anPages = [];
     private readonly Dictionary<string, Ellipse> _anDots = [];
@@ -100,6 +101,9 @@ public sealed partial class MainWindow
         Avalonia.Automation.AutomationProperties.SetName(_glSpan, "Seconds each side");
         ToolTip.SetTip(_glAt, "A time in this source (its own playing time), like 1:46:09 or 6369.5");
         ToolTip.SetTip(_glSpan, "Seconds checked before and after the time");
+        _glGpu.IsChecked = _settings.AnalyseGpu;
+        Avalonia.Automation.AutomationProperties.SetName(_glGpu, "Decode on the GPU");
+        ToolTip.SetTip(_glGpu, "Decode the video on the graphics card: a whole title is checked about twice as fast. GPU decoders hide damaged picture data without reporting it, so decoder errors are not listed — damage that shows in the picture (green blocks, odd, frozen or missing frames) is still found. Leave it off to be sure.");
         ToolTip.SetTip(_glHarmless, "Also list what is explained and not damage: strobe light, flashes, edited stills, percussion clicks in every audio track, fades");
         var whole = new Button { Content = "Check whole title", Classes = { "accent" } };
         whole.Click += async (_, _) => await RunGlitchScanAsync(null);
@@ -114,7 +118,7 @@ public sealed partial class MainWindow
         _busyDisabled.AddRange([whole, near]);
         _glHarmless.IsCheckedChanged += (_, _) => RefreshGlitchResults();
         var bar = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 10, LineSpacing = 6 };
-        bar.Children.AddRange([Muted("Audio", 13), _glAudio, whole,
+        bar.Children.AddRange([Muted("Audio", 13), _glAudio, whole, _glGpu,
             new Border { Width = 1, Height = 22, Background = Brushes.Gray, Opacity = 0.4 },
             Muted("Around", 13), _glAt, Muted("±", 13), _glSpan, Muted("s", 13), near, _glHarmless]);
         foreach (var c in bar.Children.OfType<Control>())
@@ -303,7 +307,8 @@ public sealed partial class MainWindow
             await NotifyAsync($"{Format.Time(t0, false)} is past the end of {it.Name} ({Format.Time(it.Title.Duration, false)}).");
             return;
         }
-        var opt = new GlitchScanOptions { At = at, Span = (double)(_glSpan.Value ?? 10), Tracks = GlitchTracks() };
+        _settings.AnalyseGpu = _glGpu.IsChecked == true;
+        var opt = new GlitchScanOptions { At = at, Span = (double)(_glSpan.Value ?? 10), Tracks = GlitchTracks(), Gpu = _settings.AnalyseGpu };
         await RunJobAsync(at == null ? "Whole-title check" : $"Check around {Format.Time(at.Value, false)}", async ct =>
         {
             var scanner = new GlitchScanner(_tools, _temp);
